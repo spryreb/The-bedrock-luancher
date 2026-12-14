@@ -59,7 +59,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             addView(TextView(context).apply {
-                text = "Bedrock Launcher"; textSize = 26f; setTextColor(Color.WHITE)
+                text = "Spry CLIENT BE"; textSize = 26f; setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(dp(360), WRAP_CONTENT).apply { bottomMargin = dp(20) })
             addView(input, LinearLayout.LayoutParams(dp(360), WRAP_CONTENT).apply { bottomMargin = dp(14) })
