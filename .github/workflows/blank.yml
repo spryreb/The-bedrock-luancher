@@ -9,7 +9,7 @@ jobs:
         run: |
           D=app/src/main
           mkdir -p $D/java/com/example/bedrocklauncher $D/res/drawable-nodpi
-          mv BubbleService.kt GameHooks.kt MainActivity.kt Util.kt $D/java/com/example/bedrocklauncher/
+          mv *.kt $D/java/com/example/bedrocklauncher/
           mv AndroidManifest.xml $D/
           mv ic_logo.png $D/res/drawable-nodpi/
           mv app-build.gradle.kts app/build.gradle.kts
