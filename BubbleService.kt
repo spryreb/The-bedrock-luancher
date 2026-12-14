@@ -170,7 +170,7 @@ class BubbleService : Service() {
         removeOverlay(voiceBtn); voiceBtn = null
         removeOverlay(voicePanel); voicePanel = null
         if (!on) return
-        val b = circleButton("Voice")
+        val b = PixelMicView(this)
         b.setOnClickListener { if (voicePanel != null) { removeOverlay(voicePanel); voicePanel = null } else showVoicePanel() }
         voiceBtn = b
         addOverlay(b, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(16)))
