@@ -10,6 +10,12 @@ fun fmtTime(ms: Long): String = String.format("%d:%02d", ms / 60000, (ms / 1000)
 
 data class Keyframe(val timeMs: Long, val x: Float, val z: Float, val yaw: Float)
 
+/** The resource packs the main user had active from this moment on. */
+data class PackEvent(val timeMs: Long, val packs: List<String>)
+
+/** A player started or stopped talking in voice chat. */
+data class VoiceEvent(val timeMs: Long, val player: String, val speaking: Boolean)
+
 class Track(val player: String) {
     /** Each point is [timeMs, x, y, z] */
     val points = mutableListOf<DoubleArray>()
@@ -24,6 +30,8 @@ class Replay(
 ) {
     val tracks = mutableListOf<Track>()
     val keyframes = mutableListOf<Keyframe>()
+    val packEvents = mutableListOf<PackEvent>()
+    val voiceEvents = mutableListOf<VoiceEvent>()
     var hasCamera = false
 
     fun cameraAt(ms: Long): FloatArray? {
@@ -38,6 +46,16 @@ class Replay(
         val f = (ms - a.timeMs).toFloat() / (b.timeMs - a.timeMs).toFloat()
         return floatArrayOf(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f, a.yaw + (b.yaw - a.yaw) * f)
     }
+
+    /** Resource packs that were active at the given time. */
+    fun packsAt(ms: Long): List<String> =
+        packEvents.filter { it.timeMs <= ms }.maxByOrNull { it.timeMs }?.packs ?: emptyList()
+
+    fun isSpeaking(player: String, ms: Long): Boolean =
+        voiceEvents.filter { it.player == player && it.timeMs <= ms }.maxByOrNull { it.timeMs }?.speaking == true
+
+    fun speakingAt(ms: Long): List<String> =
+        voiceEvents.map { it.player }.distinct().filter { isSpeaking(it, ms) }
 
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -73,6 +91,25 @@ class Replay(
             k.put(ko)
         }
         o.put("keyframes", k)
+        val pk = JSONArray()
+        packEvents.forEach { e ->
+            val po = JSONObject()
+            po.put("t", e.timeMs)
+            val names = JSONArray()
+            e.packs.forEach { n -> names.put(n) }
+            po.put("packs", names)
+            pk.put(po)
+        }
+        o.put("resourcePacks", pk)
+        val vc = JSONArray()
+        voiceEvents.forEach { e ->
+            val vo = JSONObject()
+            vo.put("t", e.timeMs)
+            vo.put("p", e.player)
+            vo.put("s", e.speaking)
+            vc.put(vo)
+        }
+        o.put("voice", vc)
         return o
     }
 
@@ -99,6 +136,17 @@ class Replay(
                 r.keyframes.add(
                     Keyframe(ko.getLong("t"), ko.getDouble("x").toFloat(), ko.getDouble("z").toFloat(), ko.getDouble("yaw").toFloat())
                 )
+            }
+            val pk = o.optJSONArray("resourcePacks") ?: JSONArray()
+            for (i in 0 until pk.length()) {
+                val po = pk.getJSONObject(i)
+                val names = po.optJSONArray("packs") ?: JSONArray()
+                r.packEvents.add(PackEvent(po.getLong("t"), List(names.length()) { idx -> names.getString(idx) }))
+            }
+            val vc = o.optJSONArray("voice") ?: JSONArray()
+            for (i in 0 until vc.length()) {
+                val vo = vc.getJSONObject(i)
+                r.voiceEvents.add(VoiceEvent(vo.getLong("t"), vo.getString("p"), vo.getBoolean("s")))
             }
             return r
         }
@@ -132,35 +180,57 @@ object ReplayStore {
 }
 
 /**
- * Records what happens in the world. The launcher only controls start/stop.
- * The game-side module must call Recorder.feed() with real player positions.
+ * Records what happens in the world. The launcher controls start/stop and
+ * stores the data; the game-side module has to call feed(), setResourcePacks()
+ * and (through VoiceState) voice() with real game data.
  */
 object Recorder {
     private var startMs = 0L
     private var tracks = mutableMapOf<String, Track>()
+    private var packEvents = mutableListOf<PackEvent>()
+    private var voiceEvents = mutableListOf<VoiceEvent>()
+    private var currentPacks: List<String> = emptyList()
 
     var recording = false
         private set
 
+    private fun now() = System.currentTimeMillis() - startMs
+
     fun start() {
         startMs = System.currentTimeMillis()
         tracks = mutableMapOf()
+        packEvents = mutableListOf()
+        voiceEvents = mutableListOf()
+        // Remember which packs were already on when recording began
+        if (currentPacks.isNotEmpty()) packEvents.add(PackEvent(0, currentPacks))
         recording = true
     }
 
     fun feed(player: String, x: Double, y: Double, z: Double) {
         if (!recording) return
-        val t = System.currentTimeMillis() - startMs
-        tracks.getOrPut(player) { Track(player) }.points.add(doubleArrayOf(t.toDouble(), x, y, z))
+        tracks.getOrPut(player) { Track(player) }.points.add(doubleArrayOf(now().toDouble(), x, y, z))
+    }
+
+    /** The main user's active resource packs. Call whenever they change. */
+    fun setResourcePacks(names: List<String>) {
+        currentPacks = names
+        if (recording) packEvents.add(PackEvent(now(), names))
+    }
+
+    fun voice(player: String, speaking: Boolean) {
+        if (!recording) return
+        voiceEvents.add(VoiceEvent(now(), player, speaking))
     }
 
     fun stop(ctx: Context): Replay? {
         if (!recording) return null
         recording = false
-        val now = System.currentTimeMillis()
-        val label = java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.getDefault()).format(java.util.Date(now))
-        val r = Replay(now.toString(), "Replay $label", now, now - startMs)
+        val end = System.currentTimeMillis()
+        val label = java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.getDefault()).format(java.util.Date(end))
+        val r = Replay(end.toString(), "Replay $label", end, end - startMs)
         r.tracks.addAll(tracks.values)
+        r.packEvents.addAll(packEvents)
+        r.voiceEvents.addAll(voiceEvents)
         ReplayStore.save(ctx, r)
         return r
     }

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.view.Gravity
 import android.view.MotionEvent
@@ -25,6 +27,7 @@ class BubbleService : Service() {
     private var voiceBtn: View? = null
     private var voicePanel: View? = null
     private var inGroup = false
+    private var nameHud: LinearLayout? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,6 +40,7 @@ class BubbleService : Service() {
 
     override fun onDestroy() {
         if (Recorder.recording) Recorder.stop(this)
+        VoiceState.listener = null
         added.toList().forEach { removeOverlay(it) }
         super.onDestroy()
     }
@@ -166,7 +170,10 @@ class BubbleService : Service() {
 
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         list.addView(toggleRow("Turn on zoom", "zoom", true) { showZoomButton(it) })
-        list.addView(toggleRow("Show own name tag", "own_name_tag", true) { GameHooks.fire("name_tag_$it") })
+        list.addView(toggleRow("Show own name tag", "own_name_tag", true) {
+            GameHooks.fire("name_tag_$it")
+            showNameTagHud(it)
+        })
         list.addView(toggleRow("Free look", "free_look", true) { showFreeLookButton(it) })
         list.addView(toggleRow("Item physics", "item_physics", true) { GameHooks.fire("item_physics_$it") })
         list.addView(toggleRow("Allow proximity voice chat", "proximity_voice", true) { showVoiceButton(it) })
@@ -202,6 +209,40 @@ class BubbleService : Service() {
 
         menu = root
         addOverlay(root, fullParams())
+    }
+
+    // ---------- name tag HUD with speaking icons ----------
+    private fun ownName(): String =
+        getSharedPreferences("account", MODE_PRIVATE).getString("gamertag", null) ?: "You"
+
+    private fun showNameTagHud(on: Boolean) {
+        removeOverlay(nameHud); nameHud = null
+        VoiceState.listener = null
+        if (!on) return
+        val hud = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = roundBg(0x99000000.toInt(), dp(10).toFloat())
+        }
+        nameHud = hud
+        val lp = params(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(8))
+        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        addOverlay(hud, lp)
+        VoiceState.listener = { renderNameHud() }
+        renderNameHud()
+    }
+
+    private fun renderNameHud() {
+        val hud = nameHud ?: return
+        hud.removeAllViews()
+        val names = linkedSetOf(ownName())
+        names.addAll(VoiceState.knownPlayers())
+        names.forEach { n ->
+            hud.addView(TextView(this).apply {
+                text = if (VoiceState.isSpeaking(n)) "$n  \uD83D\uDD0A" else n
+                setTextColor(Color.WHITE); textSize = 15f
+            })
+        }
     }
 
     // ---------- in-game buttons ----------
@@ -248,6 +289,13 @@ class BubbleService : Service() {
         p.addView(toggleRow("Turn on voice chat", "voice_chat") {
             GameHooks.fire("voice_$it")
             (voiceBtn as? PixelMicView)?.active = it
+        })
+        p.addView(actionButton("Test speaking icon") {
+            if (!GameHooks.get("own_name_tag")) {
+                Toast.makeText(this, "Turn on Show own name tag to see the icon", Toast.LENGTH_SHORT).show()
+            }
+            VoiceState.setSpeaking(ownName(), true)
+            Handler(Looper.getMainLooper()).postDelayed({ VoiceState.setSpeaking(ownName(), false) }, 2500)
         })
         if (!inGroup) {
             p.addView(actionButton("Create group") { inGroup = true; GameHooks.fire("voice_group_create"); showVoicePanel() })

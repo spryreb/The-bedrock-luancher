@@ -510,6 +510,10 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {}
 
+            if (name.isNotEmpty()) {
+                getSharedPreferences("account", MODE_PRIVATE).edit().putString("gamertag", name).apply()
+            }
+
             runOnUiThread {
                 container.removeAllViews()
                 if (name.isEmpty() && face == null) {

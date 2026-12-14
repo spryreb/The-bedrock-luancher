@@ -147,6 +147,9 @@ class PreviewView(ctx: Context) : View(ctx) {
             fill.color = if (chosen) 0xFF4CAF50.toInt() else 0xFF42A5F5.toInt()
             c.drawCircle(sx, sy, context.dp(9).toFloat(), fill)
             c.drawText(t.player, sx, sy - context.dp(14), label)
+            if (replay?.isSpeaking(t.player, timeMs) == true) {
+                c.drawText("\uD83D\uDD0A", sx + label.measureText(t.player) / 2f + context.dp(12), sy - context.dp(14), label)
+            }
         }
 
         // camera
@@ -201,6 +204,7 @@ class ReplayEditorActivity : Activity() {
     private lateinit var playBtn: Button
     private lateinit var modeText: TextView
     private lateinit var inventoryPanel: TextView
+    private lateinit var packsPanel: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var playing = false
     private var timeMs = 0L
@@ -226,6 +230,10 @@ class ReplayEditorActivity : Activity() {
                 replay.cameraAt(timeMs)?.let { preview.camX = it[0]; preview.camZ = it[1]; preview.camYaw = it[2] }
             }
             preview.timeMs = timeMs
+            val packs = replay.packsAt(timeMs)
+            val talking = replay.speakingAt(timeMs)
+            packsPanel.text = "Resource packs: " + (if (packs.isEmpty()) "none recorded" else packs.joinToString(", ")) +
+                    (if (talking.isEmpty()) "" else "\n\uD83D\uDD0A " + talking.joinToString(", "))
             timeText.text = fmtTime(timeMs) + " / " + fmtTime(timelineLen())
             preview.invalidate()
             handler.postDelayed(this, 33)
@@ -337,6 +345,15 @@ class ReplayEditorActivity : Activity() {
         }
         root.addView(inventoryPanel, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(12), dp(12), 0)
+        })
+
+        packsPanel = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 13f
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundBg(0xCC1C1F24.toInt(), dp(10).toFloat())
+        }
+        root.addView(packsPanel, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(160), dp(12), 0, 0)
         })
 
         if (replay.tracks.isEmpty()) {
