@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
-        android:label="Bedrock Launcher"
+        android:label="Spry CLIENT BE"
         android:icon="@drawable/ic_logo"
         android:roundIcon="@drawable/ic_logo"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
