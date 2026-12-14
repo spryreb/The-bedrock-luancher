@@ -36,20 +36,43 @@ class BubbleService : Service() {
     }
 
     override fun onDestroy() {
+        if (Recorder.recording) Recorder.stop(this)
         added.toList().forEach { removeOverlay(it) }
         super.onDestroy()
     }
 
     // ---------- helpers ----------
     @Suppress("DEPRECATION")
+    private fun overlayType() =
+        if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else WindowManager.LayoutParams.TYPE_PHONE
+
     private fun params(gravity: Int, x: Int, y: Int) = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.WRAP_CONTENT,
-        if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else WindowManager.LayoutParams.TYPE_PHONE,
+        overlayType(),
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
         PixelFormat.TRANSLUCENT
     ).apply { this.gravity = gravity; this.x = x; this.y = y }
+
+    /** Full-screen window that dims and (Android 12+, if the device allows it) blurs what is behind it. */
+    private fun fullParams(): WindowManager.LayoutParams {
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.dimAmount = 0.3f
+        if (Build.VERSION.SDK_INT >= 31) {
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            lp.blurBehindRadius = 40
+        }
+        return lp
+    }
 
     private fun addOverlay(v: View, lp: WindowManager.LayoutParams) {
         wm.addView(v, lp); added.add(v)
@@ -74,14 +97,16 @@ class BubbleService : Service() {
         background = roundBg(0xEE1C1F24.toInt(), dp(14).toFloat())
     }
 
-    private fun toggleRow(label: String, key: String, onChange: (Boolean) -> Unit) = Switch(this).apply {
-        text = label; setTextColor(Color.WHITE)
-        isChecked = GameHooks.get(key)
-        setPadding(0, dp(6), 0, dp(6))
-        setOnCheckedChangeListener { _, checked ->
-            GameHooks.set(key, checked); onChange(checked)
+    private fun toggleRow(label: String, key: String, big: Boolean = false, onChange: (Boolean) -> Unit) =
+        Switch(this).apply {
+            text = label; setTextColor(Color.WHITE)
+            if (big) textSize = 18f
+            isChecked = GameHooks.get(key)
+            setPadding(0, dp(if (big) 12 else 6), 0, dp(if (big) 12 else 6))
+            setOnCheckedChangeListener { _, checked ->
+                GameHooks.set(key, checked); onChange(checked)
+            }
         }
-    }
 
     private fun actionButton(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; isAllCaps = false; setTextColor(Color.WHITE)
@@ -118,23 +143,65 @@ class BubbleService : Service() {
 
     private fun hideMenu() { removeOverlay(menu); menu = null }
 
+    // ---------- big centered menu ----------
     private fun toggleMenu() {
         if (menu != null) { hideMenu(); return }
 
-        val p = panel()
-        p.addView(toggleRow("Turn on zoom", "zoom") { showZoomButton(it) })
-        p.addView(toggleRow("Show own name tag", "own_name_tag") { GameHooks.fire("name_tag_$it") })
-        p.addView(toggleRow("Free look", "free_look") { showFreeLookButton(it) })
-        p.addView(toggleRow("Item physics", "item_physics") { GameHooks.fire("item_physics_$it") })
-        p.addView(toggleRow("Allow proximity voice chat", "proximity_voice") { showVoiceButton(it) })
-        p.addView(actionButton("Switch resource pack") {
+        val dm = resources.displayMetrics
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(0x44000000)
+            setOnClickListener { hideMenu() } // tap outside the card closes it
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(18), dp(24), dp(18))
+            background = roundBg(0xF21C1F24.toInt(), dp(20).toFloat())
+            isClickable = true
+        }
+        card.addView(TextView(this).apply {
+            text = "Spry CLIENT BE"; textSize = 22f; setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        list.addView(toggleRow("Turn on zoom", "zoom", true) { showZoomButton(it) })
+        list.addView(toggleRow("Show own name tag", "own_name_tag", true) { GameHooks.fire("name_tag_$it") })
+        list.addView(toggleRow("Free look", "free_look", true) { showFreeLookButton(it) })
+        list.addView(toggleRow("Item physics", "item_physics", true) { GameHooks.fire("item_physics_$it") })
+        list.addView(toggleRow("Allow proximity voice chat", "proximity_voice", true) { showVoiceButton(it) })
+        list.addView(toggleRow("Replay mod (record)", "replay", true) { on ->
+            if (on) {
+                Recorder.start()
+                Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
+            } else {
+                val r = Recorder.stop(this)
+                if (r != null) Toast.makeText(this, "Replay saved. Find it in the Files tab", Toast.LENGTH_LONG).show()
+            }
+        })
+        list.addView(actionButton("Switch resource pack") {
             GameHooks.fire("open_resource_pack_switcher")
             Toast.makeText(this, "Resource pack switcher needs the game-side module", Toast.LENGTH_SHORT).show()
-        })
-        p.addView(actionButton("Close bubble") { stopSelf() })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
 
-        menu = p
-        addOverlay(p, params(Gravity.TOP or Gravity.START, bubbleLp.x + dp(60), bubbleLp.y))
+        val scroll = ScrollView(this).apply { addView(list) }
+        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottom.addView(actionButton("Close menu") { hideMenu() },
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(6) })
+        bottom.addView(actionButton("Close bubble") { stopSelf() },
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(6) })
+        card.addView(bottom, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+
+        root.addView(card, FrameLayout.LayoutParams(
+            (dm.widthPixels * 0.62f).toInt(), (dm.heightPixels * 0.82f).toInt(), Gravity.CENTER
+        ))
+
+        menu = root
+        addOverlay(root, fullParams())
     }
 
     // ---------- in-game buttons ----------

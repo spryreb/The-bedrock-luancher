@@ -6,6 +6,9 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -18,7 +21,10 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.*
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : Activity() {
     private lateinit var homeView: View
@@ -28,12 +34,15 @@ class MainActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var accountBtn: View
     private lateinit var worldsList: LinearLayout
+    private lateinit var replaysList: LinearLayout
     private var pendingExport: World? = null
+    private var pendingReplay: Replay? = null
 
     private val REQ_TREE = 10
     private val REQ_IMPORT_WORLD = 11
     private val REQ_IMPORT_ADDON = 12
     private val REQ_EXPORT = 13
+    private val REQ_EXPORT_REPLAY = 14
 
     private val prefs by lazy { getSharedPreferences("files", MODE_PRIVATE) }
 
@@ -52,7 +61,7 @@ class MainActivity : Activity() {
         }
         side.addView(ImageView(this).apply { setImageResource(R.drawable.ic_logo) },
             LinearLayout.LayoutParams(dp(64), dp(64)))
-        side.addView(tab("Files") { show(filesView); refreshWorlds() })
+        side.addView(tab("Files") { show(filesView); refreshWorlds(); refreshReplays() })
         side.addView(tab("Home") { show(homeView) })
         side.addView(tab("About") { show(aboutView) })
 
@@ -135,6 +144,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::filesView.isInitialized && filesView.visibility == View.VISIBLE) refreshReplays()
+    }
+
     // ---------- UI helpers ----------
     private fun tab(label: String, onClick: () -> Unit) = TextView(this).apply {
         text = label; textSize = 18f; setTextColor(Color.WHITE)
@@ -212,7 +226,57 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, 0)
         })
 
+        col.addView(label("Replays", 20f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        replaysList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(replaysList)
+
         return ScrollView(this).apply { addView(col); visibility = View.GONE }
+    }
+
+    private fun refreshReplays() {
+        replaysList.removeAllViews()
+        val replays = ReplayStore.list(this)
+        if (replays.isEmpty()) {
+            replaysList.addView(TextView(this).apply {
+                text = "No replays yet. Turn on Replay mod in the bubble menu while you play."
+                setTextColor(Color.GRAY); setPadding(0, dp(12), 0, dp(12))
+            })
+            return
+        }
+        replays.forEach { r ->
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            rowView.addView(label(r.name + "  \u2022  " + fmtTime(r.durationMs), 16f),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            rowView.addView(smallBtn("Edit") {
+                startActivity(Intent(this, ReplayEditorActivity::class.java).putExtra("id", r.id))
+            })
+            rowView.addView(smallBtn("Download") {
+                pendingReplay = r
+                startActivityForResult(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/json")
+                        .putExtra(Intent.EXTRA_TITLE, r.name.replace(" ", "_").replace(":", "-") + ".json"),
+                    REQ_EXPORT_REPLAY
+                )
+            })
+            rowView.addView(smallBtn("Delete") {
+                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Delete replay?")
+                    .setMessage(r.name)
+                    .setPositiveButton("Delete") { _, _ ->
+                        ReplayStore.delete(this, r.id)
+                        refreshReplays()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            })
+            replaysList.addView(rowView)
+        }
     }
 
     private fun refreshWorlds() {
@@ -304,6 +368,15 @@ class MainActivity : Activity() {
                     }
                 }.start()
             }
+            REQ_EXPORT_REPLAY -> {
+                val r = pendingReplay ?: return
+                try {
+                    ReplayStore.exportTo(this, r, uri)
+                    toast("Replay downloaded")
+                } catch (e: Exception) {
+                    toast("Download failed: ${e.message}")
+                }
+            }
             REQ_IMPORT_WORLD -> sendToMinecraft(uri)
             REQ_IMPORT_ADDON -> {
                 Thread {
@@ -350,7 +423,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // ---------- Minecraft account ----------
+    // ---------- Minecraft account (XUID lookup) ----------
     private fun showAccountDialog() {
         val acc = getSharedPreferences("account", MODE_PRIVATE)
         val col = LinearLayout(this).apply {
@@ -358,19 +431,30 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(12), dp(20), 0)
         }
         val email = EditText(this).apply {
-            this.hint = "Gmail linked to your Xbox account"
+            hint = "Gmail linked to your Xbox account"
             setText(acc.getString("email", ""))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             isSingleLine = true
         }
-        val uuid = EditText(this).apply {
-            this.hint = "UUID"
-            setText(acc.getString("uuid", ""))
-            inputType = InputType.TYPE_CLASS_TEXT
+        val xuid = EditText(this).apply {
+            hint = "XUID"
+            setText(acc.getString("xuid", ""))
+            inputType = InputType.TYPE_CLASS_NUMBER
             isSingleLine = true
         }
+        val result = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val enter = Button(this).apply {
+            text = "Enter"; isAllCaps = false
+            setOnClickListener { lookupXuid(xuid.text.toString().trim(), result) }
+        }
         col.addView(email)
-        col.addView(uuid)
+        col.addView(xuid)
+        col.addView(enter)
+        col.addView(result)
         col.addView(TextView(this).apply {
             text = "Never type your password here. It is not needed."
             textSize = 12f
@@ -379,16 +463,16 @@ class MainActivity : Activity() {
 
         val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Add Minecraft account")
-            .setView(col)
+            .setView(ScrollView(this).apply { addView(col) })
             .setPositiveButton("Save") { _, _ ->
                 val e = email.text.toString().trim()
-                val u = uuid.text.toString().trim()
+                val x = xuid.text.toString().trim()
                 if (!Patterns.EMAIL_ADDRESS.matcher(e).matches()) {
                     toast("That email doesn't look right")
-                } else if (u.isEmpty()) {
-                    toast("Enter your UUID")
+                } else if (x.isEmpty()) {
+                    toast("Enter your XUID")
                 } else {
-                    acc.edit().putString("email", e).putString("uuid", u).apply()
+                    acc.edit().putString("email", e).putString("xuid", x).apply()
                     GameHooks.fire("account_saved")
                     toast("Account saved")
                 }
@@ -402,6 +486,72 @@ class MainActivity : Activity() {
             }
         }
         builder.show()
+    }
+
+    private fun lookupXuid(xuid: String, container: LinearLayout) {
+        container.removeAllViews()
+        if (xuid.isEmpty() || !xuid.all { it.isDigit() }) {
+            container.addView(TextView(this).apply { text = "No user/players found :("; setTextColor(Color.RED) })
+            return
+        }
+        container.addView(ProgressBar(this))
+        Thread {
+            val name = try {
+                JSONObject(httpBytes("https://api.geysermc.org/v2/xbox/gamertag/$xuid").toString(Charsets.UTF_8))
+                    .optString("gamertag", "")
+            } catch (e: Exception) { "" }
+
+            var face: Bitmap? = null
+            try {
+                val sk = JSONObject(httpBytes("https://api.geysermc.org/v2/skin/$xuid").toString(Charsets.UTF_8))
+                val tid = sk.optString("texture_id", "")
+                if (tid.isNotEmpty()) {
+                    face = faceFromSkin(httpBytes("https://textures.minecraft.net/texture/$tid"))
+                }
+            } catch (e: Exception) {}
+
+            runOnUiThread {
+                container.removeAllViews()
+                if (name.isEmpty() && face == null) {
+                    container.addView(TextView(this).apply {
+                        text = "No user/players found :("; setTextColor(Color.RED)
+                    })
+                } else {
+                    face?.let {
+                        container.addView(ImageView(this).apply { setImageBitmap(it) },
+                            LinearLayout.LayoutParams(dp(64), dp(64)))
+                    }
+                    container.addView(TextView(this).apply {
+                        text = if (name.isEmpty()) "Unknown player" else name
+                        textSize = 18f; setPadding(dp(12), 0, 0, 0)
+                    })
+                }
+            }
+        }.start()
+    }
+
+    private fun httpBytes(url: String): ByteArray {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        try {
+            if (c.responseCode != 200) throw Exception("HTTP " + c.responseCode)
+            return c.inputStream.use { it.readBytes() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Crops the face (and hat layer) out of a skin texture and scales it up without smoothing. */
+    private fun faceFromSkin(bytes: ByteArray): Bitmap? {
+        val skin = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val s = skin.width / 64
+        if (s < 1 || skin.height < 16 * s) return null
+        val out = Bitmap.createBitmap(8 * s, 8 * s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawBitmap(Bitmap.createBitmap(skin, 8 * s, 8 * s, 8 * s, 8 * s), 0f, 0f, null)
+        c.drawBitmap(Bitmap.createBitmap(skin, 40 * s, 8 * s, 8 * s, 8 * s), 0f, 0f, null)
+        return Bitmap.createScaledBitmap(out, dp(64), dp(64), false)
     }
 
     // ---------- Launch ----------

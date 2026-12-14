@@ -3,11 +3,15 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:label="Spry CLIENT BE"
         android:icon="@drawable/ic_logo"
         android:roundIcon="@drawable/ic_logo"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -17,11 +21,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ReplayEditorActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
+
         <service android:name=".BubbleService" android:exported="false" />
+
         <provider
-    android:name=".ShareProvider"
-    android:authorities="com.example.bedrocklauncher.share"
-    android:exported="false"
-    android:grantUriPermissions="true" />
+            android:name=".ShareProvider"
+            android:authorities="com.example.bedrocklauncher.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
