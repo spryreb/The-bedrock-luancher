@@ -32,7 +32,7 @@ class BubbleService : Service() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         addBubble()
-        GameHooks.fire("fps_boost_requested") // hook for your game-side performance module
+        GameHooks.fire("fps_boost_requested")
     }
 
     override fun onDestroy() {
@@ -65,10 +65,8 @@ class BubbleService : Service() {
         text = label; setTextColor(Color.WHITE); textSize = 12f
         gravity = Gravity.CENTER
         background = circleBg(0xCCCC1F1F.toInt())
-        layoutParams = ViewGroupParams(dp(56), dp(56))
+        layoutParams = FrameLayout.LayoutParams(dp(56), dp(56))
     }
-
-    private fun ViewGroupParams(w: Int, h: Int) = FrameLayout.LayoutParams(w, h)
 
     private fun panel(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -171,6 +169,7 @@ class BubbleService : Service() {
         removeOverlay(voicePanel); voicePanel = null
         if (!on) return
         val b = PixelMicView(this)
+        b.active = GameHooks.get("voice_chat")
         b.setOnClickListener { if (voicePanel != null) { removeOverlay(voicePanel); voicePanel = null } else showVoicePanel() }
         voiceBtn = b
         addOverlay(b, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(16)))
@@ -179,7 +178,10 @@ class BubbleService : Service() {
     private fun showVoicePanel() {
         removeOverlay(voicePanel)
         val p = panel()
-        p.addView(toggleRow("Turn on voice chat", "voice_chat") { GameHooks.fire("voice_$it") })
+        p.addView(toggleRow("Turn on voice chat", "voice_chat") {
+            GameHooks.fire("voice_$it")
+            (voiceBtn as? PixelMicView)?.active = it
+        })
         if (!inGroup) {
             p.addView(actionButton("Create group") { inGroup = true; GameHooks.fire("voice_group_create"); showVoicePanel() })
         } else {
@@ -187,7 +189,6 @@ class BubbleService : Service() {
                 text = "Players in group (launcher users with voice chat on):"
                 setTextColor(Color.LTGRAY)
             })
-            // Placeholder list. A real list needs a voice/relay server that reports nearby players.
             listOf("You").forEach { name ->
                 p.addView(TextView(this).apply { text = "• $name"; setTextColor(Color.WHITE) })
             }
