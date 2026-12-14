@@ -18,5 +18,10 @@
             </intent-filter>
         </activity>
         <service android:name=".BubbleService" android:exported="false" />
+        <provider
+    android:name=".ShareProvider"
+    android:authorities="com.example.bedrocklauncher.share"
+    android:exported="false"
+    android:grantUriPermissions="true" />
     </application>
 </manifest>
