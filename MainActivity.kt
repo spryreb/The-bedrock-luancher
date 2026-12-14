@@ -99,7 +99,12 @@ class MainActivity : Activity() {
         root.addView(loading, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         setContentView(root)
-    }
+    
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        }
+}
 
     private fun tab(label: String, onClick: () -> Unit) = TextView(this).apply {
         text = label; textSize = 18f; setTextColor(Color.WHITE)
