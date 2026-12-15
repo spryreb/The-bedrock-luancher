@@ -16,6 +16,9 @@ data class PackEvent(val timeMs: Long, val packs: List<String>)
 /** A player started or stopped talking in voice chat. */
 data class VoiceEvent(val timeMs: Long, val player: String, val speaking: Boolean)
 
+/** A block that was visible in the world while recording. */
+data class BlockEntry(val x: Int, val y: Int, val z: Int, val id: String)
+
 class Track(val player: String) {
     /** Each point is [timeMs, x, y, z] */
     val points = mutableListOf<DoubleArray>()
@@ -32,6 +35,7 @@ class Replay(
     val keyframes = mutableListOf<Keyframe>()
     val packEvents = mutableListOf<PackEvent>()
     val voiceEvents = mutableListOf<VoiceEvent>()
+    val blocks = mutableListOf<BlockEntry>()
     var hasCamera = false
 
     fun cameraAt(ms: Long): FloatArray? {
@@ -110,6 +114,13 @@ class Replay(
             vc.put(vo)
         }
         o.put("voice", vc)
+        val bl = JSONArray()
+        blocks.forEach { b ->
+            val a = JSONArray()
+            a.put(b.x); a.put(b.y); a.put(b.z); a.put(b.id)
+            bl.put(a)
+        }
+        o.put("blocks", bl)
         return o
     }
 
@@ -147,6 +158,11 @@ class Replay(
             for (i in 0 until vc.length()) {
                 val vo = vc.getJSONObject(i)
                 r.voiceEvents.add(VoiceEvent(vo.getLong("t"), vo.getString("p"), vo.getBoolean("s")))
+            }
+            val bl = o.optJSONArray("blocks") ?: JSONArray()
+            for (i in 0 until bl.length()) {
+                val a = bl.getJSONArray(i)
+                r.blocks.add(BlockEntry(a.getInt(0), a.getInt(1), a.getInt(2), a.getString(3)))
             }
             return r
         }
@@ -189,6 +205,7 @@ object Recorder {
     private var tracks = mutableMapOf<String, Track>()
     private var packEvents = mutableListOf<PackEvent>()
     private var voiceEvents = mutableListOf<VoiceEvent>()
+    private var blocks = mutableListOf<BlockEntry>()
     private var currentPacks: List<String> = emptyList()
 
     var recording = false
@@ -196,11 +213,14 @@ object Recorder {
 
     private fun now() = System.currentTimeMillis() - startMs
 
+    fun elapsedMs(): Long = if (recording) now() else 0L
+
     fun start() {
         startMs = System.currentTimeMillis()
         tracks = mutableMapOf()
         packEvents = mutableListOf()
         voiceEvents = mutableListOf()
+        blocks = mutableListOf()
         // Remember which packs were already on when recording began
         if (currentPacks.isNotEmpty()) packEvents.add(PackEvent(0, currentPacks))
         recording = true
@@ -217,6 +237,12 @@ object Recorder {
         if (recording) packEvents.add(PackEvent(now(), names))
     }
 
+    /** A block seen in the world. The game-side module calls this for every block it renders. */
+    fun feedBlock(x: Int, y: Int, z: Int, id: String) {
+        if (!recording) return
+        blocks.add(BlockEntry(x, y, z, id))
+    }
+
     fun voice(player: String, speaking: Boolean) {
         if (!recording) return
         voiceEvents.add(VoiceEvent(now(), player, speaking))
@@ -231,6 +257,7 @@ object Recorder {
         r.tracks.addAll(tracks.values)
         r.packEvents.addAll(packEvents)
         r.voiceEvents.addAll(voiceEvents)
+        r.blocks.addAll(blocks)
         ReplayStore.save(ctx, r)
         return r
     }

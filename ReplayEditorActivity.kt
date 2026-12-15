@@ -148,7 +148,11 @@ class PreviewView(ctx: Context) : View(ctx) {
             c.drawCircle(sx, sy, context.dp(9).toFloat(), fill)
             c.drawText(t.player, sx, sy - context.dp(14), label)
             if (replay?.isSpeaking(t.player, timeMs) == true) {
-                c.drawText("\uD83D\uDD0A", sx + label.measureText(t.player) / 2f + context.dp(12), sy - context.dp(14), label)
+                val ipx = context.dp(2).toFloat()
+                PixelIcons.drawSpeaker(
+                    c, sx + label.measureText(t.player) / 2f + context.dp(6),
+                    sy - context.dp(14) - ipx * 8f, ipx, 0xFF4CD964.toInt()
+                )
             }
         }
 
@@ -233,7 +237,7 @@ class ReplayEditorActivity : Activity() {
             val packs = replay.packsAt(timeMs)
             val talking = replay.speakingAt(timeMs)
             packsPanel.text = "Resource packs: " + (if (packs.isEmpty()) "none recorded" else packs.joinToString(", ")) +
-                    (if (talking.isEmpty()) "" else "\n\uD83D\uDD0A " + talking.joinToString(", "))
+                    (if (talking.isEmpty()) "" else "\nTalking: " + talking.joinToString(", "))
             timeText.text = fmtTime(timeMs) + " / " + fmtTime(timelineLen())
             preview.invalidate()
             handler.postDelayed(this, 33)
@@ -364,6 +368,7 @@ class ReplayEditorActivity : Activity() {
             ).show()
         }
 
+        root.bounceText()
         setContentView(root)
         handler.post(tick)
     }
@@ -377,6 +382,7 @@ class ReplayEditorActivity : Activity() {
         text = label; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt()); textSize = 14f
         background = roundBg(0xFF2A2E35.toInt(), dp(8).toFloat())
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply { topMargin = dp(8) }
+        bounceOnPress()
         setOnClickListener { onClick() }
     }
 

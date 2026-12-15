@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private val REQ_IMPORT_ADDON = 12
     private val REQ_EXPORT = 13
     private val REQ_EXPORT_REPLAY = 14
+    private val REQ_EXPORT_BLENDER = 15
 
     private val prefs by lazy { getSharedPreferences("files", MODE_PRIVATE) }
 
@@ -81,6 +82,7 @@ class MainActivity : Activity() {
             isAllCaps = false
             textSize = 18f
             background = roundBg(0xFFCC1F1F.toInt(), dp(10).toFloat())
+            bounceOnPress()
             setOnClickListener { launch() }
         }
         homeView = LinearLayout(this).apply {
@@ -138,6 +140,7 @@ class MainActivity : Activity() {
         root.addView(loading, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         setContentView(root)
+        root.bounceText()
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
@@ -156,6 +159,7 @@ class MainActivity : Activity() {
         setPadding(dp(8), dp(12), dp(8), dp(12))
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) }
         background = roundBg(0xFF2A2E35.toInt(), dp(10).toFloat())
+        bounceOnPress()
         setOnClickListener { onClick() }
     }
 
@@ -168,6 +172,7 @@ class MainActivity : Activity() {
         background = roundBg(0xFFCC1F1F.toInt(), dp(8).toFloat())
         setPadding(dp(12), 0, dp(12), 0)
         layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(38)).apply { leftMargin = dp(8) }
+        bounceOnPress()
         setOnClickListener { onClick() }
     }
 
@@ -176,6 +181,7 @@ class MainActivity : Activity() {
             it.visibility = if (it === v) View.VISIBLE else View.GONE
         }
         accountBtn.visibility = if (v === homeView) View.VISIBLE else View.GONE
+        v.slideFadeIn()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -242,6 +248,7 @@ class MainActivity : Activity() {
                 text = "No replays yet. Turn on Replay mod in the bubble menu while you play."
                 setTextColor(Color.GRAY); setPadding(0, dp(12), 0, dp(12))
             })
+            replaysList.bounceText()
             return
         }
         replays.forEach { r ->
@@ -264,6 +271,15 @@ class MainActivity : Activity() {
                     REQ_EXPORT_REPLAY
                 )
             })
+            rowView.addView(smallBtn("Blender") {
+                pendingReplay = r
+                startActivityForResult(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/x-python")
+                        .putExtra(Intent.EXTRA_TITLE, r.name.replace(" ", "_").replace(":", "-") + "_blender.py"),
+                    REQ_EXPORT_BLENDER
+                )
+            })
             rowView.addView(smallBtn("Delete") {
                 AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Delete replay?")
@@ -276,6 +292,7 @@ class MainActivity : Activity() {
                     .show()
             })
             replaysList.addView(rowView)
+            rowView.bounceText()
         }
     }
 
@@ -316,6 +333,7 @@ class MainActivity : Activity() {
                             )
                         })
                         worldsList.addView(r)
+                        r.bounceText()
                     }
                 }
             } catch (e: Exception) {
@@ -375,6 +393,15 @@ class MainActivity : Activity() {
                     toast("Replay downloaded")
                 } catch (e: Exception) {
                     toast("Download failed: ${e.message}")
+                }
+            }
+            REQ_EXPORT_BLENDER -> {
+                val r = pendingReplay ?: return
+                try {
+                    BlenderExport.exportTo(this, r, uri)
+                    toast("Saved. In Blender: Scripting > Open > Run Script")
+                } catch (e: Exception) {
+                    toast("Blender export failed: ${e.message}")
                 }
             }
             REQ_IMPORT_WORLD -> sendToMinecraft(uri)
@@ -558,6 +585,23 @@ class MainActivity : Activity() {
         return Bitmap.createScaledBitmap(out, dp(64), dp(64), false)
     }
 
+    /** Builds the client resource pack and hands it to Minecraft, which imports it into its own folder. */
+    private fun installClientPack(pkg: String): Boolean {
+        return try {
+            val file = ClientPack.build(this)
+            val shareUri = Uri.parse("content://com.example.bedrocklauncher.share/" + Uri.encode(file.name))
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(shareUri, "*/*")
+                setPackage(pkg)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // ---------- Launch ----------
     private fun launch() {
         val pkg = input.text.toString().trim()
@@ -585,7 +629,13 @@ class MainActivity : Activity() {
                 } else {
                     GameHooks.fire("force_vibrant_visuals_optimized")
                     startService(Intent(this, BubbleService::class.java))
-                    startActivity(launchIntent)
+                    if (prefs.getInt("pack_version", 0) != ClientPack.VERSION && installClientPack(pkg)) {
+                        // Minecraft opens and imports the client pack itself
+                        prefs.edit().putInt("pack_version", ClientPack.VERSION).apply()
+                        toast("Importing the Spry CLIENT BE pack. Turn it on in Settings > Global Resources.")
+                    } else {
+                        startActivity(launchIntent)
+                    }
                 }
             }
         }.start()

@@ -1,23 +1,28 @@
 package com.example.bedrocklauncher
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Service
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
-import android.os.Looper
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
 import android.widget.*
 import kotlin.math.abs
 
 class BubbleService : Service() {
     private lateinit var wm: WindowManager
     private val added = mutableListOf<View>()
+    private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var bubble: ImageView
     private lateinit var bubbleLp: WindowManager.LayoutParams
@@ -26,8 +31,21 @@ class BubbleService : Service() {
     private var freeLookBtn: View? = null
     private var voiceBtn: View? = null
     private var voicePanel: View? = null
-    private var inGroup = false
     private var nameHud: LinearLayout? = null
+    private var recHud: View? = null
+    private var recText: TextView? = null
+    private var recDotAnim: ObjectAnimator? = null
+    private var recDot: View? = null
+    private var recStartBtn: View? = null
+    private var recStopBtn: View? = null
+    private var inGroup = false
+
+    private val recTick = object : Runnable {
+        override fun run() {
+            recText?.text = if (Recorder.recording) "REC " + fmtTime(Recorder.elapsedMs()) else "Replay ready"
+            ui.postDelayed(this, 500)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,10 +54,14 @@ class BubbleService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         addBubble()
         GameHooks.fire("fps_boost_requested")
+        if (GameHooks.get("replay_mod")) showReplayControls(true)
     }
 
     override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        recDotAnim?.cancel()
         if (Recorder.recording) Recorder.stop(this)
+        GameHooks.set("replay", false)
         VoiceState.listener = null
         added.toList().forEach { removeOverlay(it) }
         super.onDestroy()
@@ -97,39 +119,74 @@ class BubbleService : Service() {
 
     private fun panel(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        background = roundBg(0xEE1C1F24.toInt(), dp(14).toFloat())
+        minimumWidth = dp(250)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = roundBg(0xEE181B20.toInt(), dp(18).toFloat())
     }
 
-    private fun toggleRow(label: String, key: String, big: Boolean = false, onChange: (Boolean) -> Unit) =
-        Switch(this).apply {
-            text = label; setTextColor(Color.WHITE)
-            if (big) textSize = 18f
-            isChecked = GameHooks.get(key)
-            setPadding(0, dp(if (big) 12 else 6), 0, dp(if (big) 12 else 6))
-            setOnCheckedChangeListener { _, checked ->
-                GameHooks.set(key, checked); onChange(checked)
-            }
+    /** A module card: name on the left, gliding switch on the right. */
+    private fun moduleCard(label: String, key: String, onChange: (Boolean) -> Unit): View {
+        val toggle = PillToggle(this)
+        toggle.toggleTo(GameHooks.get(key), false)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(14), dp(14))
+            background = roundBg(0xFF262A31.toInt(), dp(14).toFloat())
+            addView(TextView(context).apply {
+                text = label; setTextColor(Color.WHITE); textSize = 16f
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(toggle)
+            bounceOnPress()
+            setOnClickListener { toggle.performClick() }
         }
+        toggle.onChange = { v -> GameHooks.set(key, v); onChange(v) }
+        return card
+    }
+
+    private fun actionCard(label: String, onClick: () -> Unit): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(14), dp(14), dp(14))
+        background = roundBg(0xFF262A31.toInt(), dp(14).toFloat())
+        addView(TextView(context).apply {
+            text = label; setTextColor(Color.WHITE); textSize = 16f
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(TextView(context).apply {
+            text = "\u203A"; setTextColor(0xFFCC1F1F.toInt()); textSize = 22f
+        })
+        bounceOnPress()
+        setOnClickListener { onClick() }
+    }
 
     private fun actionButton(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; isAllCaps = false; setTextColor(Color.WHITE)
-        background = roundBg(0xFFCC1F1F.toInt(), dp(8).toFloat())
+        background = roundBg(0xFFCC1F1F.toInt(), dp(12).toFloat())
+        bounceOnPress()
         setOnClickListener { onClick() }
+    }
+
+    private fun releaseAnim(v: View) {
+        v.animate().scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(OvershootInterpolator(2.5f)).start()
     }
 
     private fun draggable(view: View, lp: WindowManager.LayoutParams, onMoveStart: () -> Unit = {}, onTap: () -> Unit) {
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f; var moved = false
         view.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY; moved = false; true }
+                MotionEvent.ACTION_DOWN -> {
+                    sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY; moved = false
+                    view.animate().scaleX(0.88f).scaleY(0.88f).setDuration(100).setInterpolator(IosEase).start()
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - tx).toInt(); val dy = (e.rawY - ty).toInt()
                     if (!moved && (abs(dx) > 10 || abs(dy) > 10)) { moved = true; onMoveStart() }
                     if (moved) { lp.x = sx + dx; lp.y = sy + dy; wm.updateViewLayout(view, lp) }
                     true
                 }
-                MotionEvent.ACTION_UP -> { if (!moved) onTap(); true }
+                MotionEvent.ACTION_UP -> { releaseAnim(view); if (!moved) onTap(); true }
+                MotionEvent.ACTION_CANCEL -> { releaseAnim(view); true }
                 else -> false
             }
         }
@@ -142,10 +199,18 @@ class BubbleService : Service() {
             width = dp(52); height = dp(52)
         }
         addOverlay(bubble, bubbleLp)
+        bubble.popIn()
         draggable(bubble, bubbleLp, onMoveStart = { hideMenu() }) { toggleMenu() }
     }
 
-    private fun hideMenu() { removeOverlay(menu); menu = null }
+    private fun hideMenu() {
+        val m = menu ?: return
+        menu = null
+        val card = (m as? ViewGroup)?.getChildAt(0)
+        card?.animate()?.scaleX(0.94f)?.scaleY(0.94f)?.setDuration(200)?.setInterpolator(IosEase)?.start()
+        m.animate().alpha(0f).setDuration(200).setInterpolator(IosEase)
+            .withEndAction { removeOverlay(m) }.start()
+    }
 
     // ---------- big centered menu ----------
     private fun toggleMenu() {
@@ -158,60 +223,215 @@ class BubbleService : Service() {
         }
 
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(18), dp(24), dp(18))
-            background = roundBg(0xF21C1F24.toInt(), dp(20).toFloat())
+            orientation = LinearLayout.HORIZONTAL
+            background = roundBg(0xF0181B20.toInt(), dp(26).toFloat())
             isClickable = true
         }
-        card.addView(TextView(this).apply {
-            text = "Spry CLIENT BE"; textSize = 22f; setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, dp(8))
-        })
 
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        list.addView(toggleRow("Turn on zoom", "zoom", true) { showZoomButton(it) })
-        list.addView(toggleRow("Show own name tag", "own_name_tag", true) {
-            GameHooks.fire("name_tag_$it")
-            showNameTagHud(it)
-        })
-        list.addView(toggleRow("Free look", "free_look", true) { showFreeLookButton(it) })
-        list.addView(toggleRow("Item physics", "item_physics", true) { GameHooks.fire("item_physics_$it") })
-        list.addView(toggleRow("Allow proximity voice chat", "proximity_voice", true) { showVoiceButton(it) })
-        list.addView(toggleRow("Replay mod (record)", "replay", true) { on ->
-            if (on) {
-                Recorder.start()
-                Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
-            } else {
-                val r = Recorder.stop(this)
-                if (r != null) Toast.makeText(this, "Replay saved. Find it in the Files tab", Toast.LENGTH_LONG).show()
+        val pages = FrameLayout(this)
+        val tabs = mutableListOf<TextView>()
+
+        // ---- Modules page ----
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        val cards = listOf(
+            moduleCard("Zoom", "zoom") { showZoomButton(it) },
+            moduleCard("Own name tag", "own_name_tag") {
+                GameHooks.fire("name_tag_$it")
+                showNameTagHud(it)
+            },
+            moduleCard("Free look", "free_look") { showFreeLookButton(it) },
+            moduleCard("Item physics", "item_physics") { GameHooks.fire("item_physics_$it") },
+            moduleCard("Proximity voice", "proximity_voice") { showVoiceButton(it) },
+            moduleCard("Replay mod", "replay_mod") {
+                if (!it && Recorder.recording) stopRecording()
+                showReplayControls(it)
+            },
+            actionCard("Resource packs") {
+                GameHooks.fire("open_resource_pack_switcher")
+                Toast.makeText(this, "Resource pack switcher needs the game-side module", Toast.LENGTH_SHORT).show()
             }
-        })
-        list.addView(actionButton("Switch resource pack") {
-            GameHooks.fire("open_resource_pack_switcher")
-            Toast.makeText(this, "Resource pack switcher needs the game-side module", Toast.LENGTH_SHORT).show()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(10) })
+        )
+        cards.chunked(2).forEachIndexed { rowIdx, pair ->
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEachIndexed { colIdx, v ->
+                r.addView(v, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
+                v.popIn((rowIdx * 2 + colIdx) * 45L)
+            }
+            if (pair.size == 1) {
+                r.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            }
+            grid.addView(r)
+        }
+        val modulesPage = ScrollView(this).apply { addView(grid) }
 
-        val scroll = ScrollView(this).apply { addView(list) }
-        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        // ---- Replay page ----
+        val status = TextView(this).apply {
+            textSize = 16f; setTextColor(0xFFBBBBBB.toInt()); gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(16))
+        }
+        val recBtn = actionButton("") {}
+        fun refreshReplayPage() {
+            recBtn.text = if (Recorder.recording) "Stop recording" else "Start recording"
+            status.text = if (Recorder.recording) "Recording your world..." else
+                "Record your world. When you stop, the replay appears in the Files tab."
+        }
+        recBtn.setOnClickListener {
+            if (Recorder.recording) stopRecording() else startRecording()
+            refreshReplayPage()
+        }
+        refreshReplayPage()
+        val replayPage = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(30), dp(20), dp(30), dp(20))
+            visibility = View.GONE
+            addView(status)
+            addView(recBtn, LinearLayout.LayoutParams(dp(240), dp(54)))
+        }
 
-        val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bottom.addView(actionButton("Close menu") { hideMenu() },
-            LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(6) })
-        bottom.addView(actionButton("Close bubble") { stopSelf() },
-            LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(6) })
-        card.addView(bottom, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
+        pages.addView(modulesPage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        pages.addView(replayPage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val pageViews = listOf<View>(modulesPage, replayPage)
+
+        fun select(i: Int) {
+            pageViews.forEachIndexed { idx, p -> p.visibility = if (idx == i) View.VISIBLE else View.GONE }
+            tabs.forEachIndexed { idx, t ->
+                t.background = roundBg(if (idx == i) 0xFFCC1F1F.toInt() else 0xFF1E2127.toInt(), dp(12).toFloat())
+            }
+            pageViews[i].slideFadeIn()
+        }
+
+        // ---- Sidebar ----
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(16), dp(12), dp(12))
+            background = roundBg(0xFF111317.toInt(), dp(22).toFloat())
+        }
+        side.addView(ImageView(this).apply { setImageResource(R.drawable.ic_logo) },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
+        side.addView(TextView(this).apply {
+            text = "Spry CLIENT BE"; textSize = 14f; setTextColor(Color.WHITE)
+            setPadding(0, dp(6), 0, dp(10))
         })
+        listOf("Modules", "Replay").forEachIndexed { i, name ->
+            val t = TextView(this).apply {
+                text = name; textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                setPadding(dp(8), dp(12), dp(8), dp(12))
+                bounceOnPress()
+                setOnClickListener { select(i) }
+            }
+            tabs.add(t)
+            side.addView(t, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) })
+        }
+        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        side.addView(actionButton("Close bubble") { stopSelf() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+
+        select(0)
+
+        card.addView(side, LinearLayout.LayoutParams(dp(170), LinearLayout.LayoutParams.MATCH_PARENT)
+            .apply { setMargins(dp(8), dp(8), dp(4), dp(8)) })
+        card.addView(pages, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
 
         root.addView(card, FrameLayout.LayoutParams(
-            (dm.widthPixels * 0.62f).toInt(), (dm.heightPixels * 0.82f).toInt(), Gravity.CENTER
+            (dm.widthPixels * 0.74f).toInt(), (dm.heightPixels * 0.84f).toInt(), Gravity.CENTER
         ))
 
         menu = root
         addOverlay(root, fullParams())
+
+        // open animation
+        root.alpha = 0f
+        root.animate().alpha(1f).setDuration(240).setInterpolator(IosEase).start()
+        card.popIn()
+        card.bounceText()
     }
 
-    // ---------- name tag HUD with speaking icons ----------
+    // ---------- recorder ----------
+    private fun startRecording() {
+        if (Recorder.recording) return
+        Recorder.start()
+        GameHooks.set("replay", true)
+        updateReplayControls()
+        Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopRecording() {
+        val r = Recorder.stop(this)
+        GameHooks.set("replay", false)
+        updateReplayControls()
+        if (r != null) Toast.makeText(this, "Replay saved. Find it in the Files tab", Toast.LENGTH_LONG).show()
+    }
+
+    private fun controlBtn(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+        text = label; setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
+        setPadding(dp(14), dp(7), dp(14), dp(7))
+        background = roundBg(color, dp(14).toFloat())
+        bounceOnPress()
+        setOnClickListener { onClick() }
+    }
+
+    /** Start and Stop buttons that float over the game while Replay mod is on. */
+    private fun showReplayControls(on: Boolean) {
+        ui.removeCallbacks(recTick)
+        recDotAnim?.cancel(); recDotAnim = null
+        removeOverlay(recHud)
+        recHud = null; recText = null; recDot = null; recStartBtn = null; recStopBtn = null
+        if (!on) return
+
+        val dot = View(this).apply { background = circleBg(0xFFFF3B30.toInt()) }
+        val txt = TextView(this).apply {
+            text = "Replay ready"; setTextColor(Color.WHITE); textSize = 13f
+            setPadding(dp(8), 0, dp(10), 0)
+        }
+        val start = controlBtn("Start", 0xFF2E9E3A.toInt()) { startRecording() }
+        val stop = controlBtn("Stop", 0xFFCC1F1F.toInt()) { stopRecording() }
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            background = roundBg(0xCC111317.toInt(), dp(20).toFloat())
+            addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)))
+            addView(txt)
+            addView(start)
+            addView(stop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { leftMargin = dp(6) })
+        }
+        recDot = dot; recText = txt; recStartBtn = start; recStopBtn = stop; recHud = pill
+        addOverlay(pill, params(Gravity.TOP or Gravity.START, dp(72), dp(8)))
+        pill.popIn()
+        pill.bounceText()
+        updateReplayControls()
+        ui.post(recTick)
+    }
+
+    private fun updateReplayControls() {
+        val rec = Recorder.recording
+        recStartBtn?.alpha = if (rec) 0.35f else 1f
+        recStopBtn?.alpha = if (rec) 1f else 0.35f
+        val d = recDot
+        if (rec && d != null) {
+            d.alpha = 1f
+            if (recDotAnim == null) {
+                recDotAnim = ObjectAnimator.ofFloat(d, View.ALPHA, 1f, 0.25f).apply {
+                    duration = 700
+                    repeatMode = ValueAnimator.REVERSE
+                    repeatCount = ValueAnimator.INFINITE
+                    start()
+                }
+            }
+        } else {
+            recDotAnim?.cancel(); recDotAnim = null
+            d?.alpha = 0.35f
+        }
+    }
+
+    // ---------- name tag HUD with pixel speaking icons ----------
     private fun ownName(): String =
         getSharedPreferences("account", MODE_PRIVATE).getString("gamertag", null) ?: "You"
 
@@ -222,12 +442,13 @@ class BubbleService : Service() {
         val hud = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = roundBg(0x99000000.toInt(), dp(10).toFloat())
+            background = roundBg(0x99000000.toInt(), dp(12).toFloat())
         }
         nameHud = hud
         val lp = params(Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, dp(8))
         lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         addOverlay(hud, lp)
+        hud.popIn()
         VoiceState.listener = { renderNameHud() }
         renderNameHud()
     }
@@ -238,11 +459,22 @@ class BubbleService : Service() {
         val names = linkedSetOf(ownName())
         names.addAll(VoiceState.knownPlayers())
         names.forEach { n ->
-            hud.addView(TextView(this).apply {
-                text = if (VoiceState.isSpeaking(n)) "$n  \uD83D\uDD0A" else n
-                setTextColor(Color.WHITE); textSize = 15f
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(TextView(this).apply {
+                text = n; setTextColor(Color.WHITE); textSize = 15f
+                setShadowLayer(3f, 0f, 1f, Color.BLACK)
             })
+            if (VoiceState.isSpeaking(n)) {
+                row.addView(PixelSpeakerView(this),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                        .apply { leftMargin = dp(8) })
+            }
+            hud.addView(row)
         }
+        hud.bounceText()
     }
 
     // ---------- in-game buttons ----------
@@ -250,26 +482,35 @@ class BubbleService : Service() {
         removeOverlay(zoomBtn); zoomBtn = null
         if (!on) return
         val b = circleButton("Zoom")
-        b.setOnTouchListener { _, e ->
+        b.setOnTouchListener { v, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { GameHooks.set("zoom_holding", true); true }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { GameHooks.set("zoom_holding", false); true }
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(100).start()
+                    GameHooks.set("zoom_holding", true); true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    releaseAnim(v)
+                    GameHooks.set("zoom_holding", false); true
+                }
                 else -> false
             }
         }
         zoomBtn = b
         addOverlay(b, params(Gravity.TOP or Gravity.END, dp(24), dp(100)))
+        b.popIn()
     }
 
     private fun showFreeLookButton(on: Boolean) {
         removeOverlay(freeLookBtn); freeLookBtn = null
         if (!on) return
         val b = circleButton("Look")
+        b.bounceOnPress()
         b.setOnClickListener {
             GameHooks.set("free_look_active", !GameHooks.get("free_look_active"))
         }
         freeLookBtn = b
         addOverlay(b, params(Gravity.TOP or Gravity.END, dp(24), dp(170)))
+        b.popIn()
     }
 
     private fun showVoiceButton(on: Boolean) {
@@ -278,38 +519,50 @@ class BubbleService : Service() {
         if (!on) return
         val b = PixelMicView(this)
         b.active = GameHooks.get("voice_chat")
-        b.setOnClickListener { if (voicePanel != null) { removeOverlay(voicePanel); voicePanel = null } else showVoicePanel() }
+        b.bounceOnPress()
+        b.setOnClickListener {
+            if (voicePanel != null) { removeOverlay(voicePanel); voicePanel = null } else showVoicePanel()
+        }
         voiceBtn = b
         addOverlay(b, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(16)))
+        b.popIn()
     }
 
     private fun showVoicePanel() {
         removeOverlay(voicePanel)
         val p = panel()
-        p.addView(toggleRow("Turn on voice chat", "voice_chat") {
+        val gap = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { bottomMargin = dp(6) }
+        p.addView(moduleCard("Turn on voice chat", "voice_chat") {
             GameHooks.fire("voice_$it")
             (voiceBtn as? PixelMicView)?.active = it
-        })
+        }, gap)
         p.addView(actionButton("Test speaking icon") {
             if (!GameHooks.get("own_name_tag")) {
-                Toast.makeText(this, "Turn on Show own name tag to see the icon", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Turn on Own name tag to see the icon", Toast.LENGTH_SHORT).show()
             }
             VoiceState.setSpeaking(ownName(), true)
-            Handler(Looper.getMainLooper()).postDelayed({ VoiceState.setSpeaking(ownName(), false) }, 2500)
-        })
+            ui.postDelayed({ VoiceState.setSpeaking(ownName(), false) }, 2500)
+        }, gap)
         if (!inGroup) {
-            p.addView(actionButton("Create group") { inGroup = true; GameHooks.fire("voice_group_create"); showVoicePanel() })
+            p.addView(actionButton("Create group") {
+                inGroup = true; GameHooks.fire("voice_group_create"); showVoicePanel()
+            }, gap)
         } else {
             p.addView(TextView(this).apply {
                 text = "Players in group (launcher users with voice chat on):"
                 setTextColor(Color.LTGRAY)
             })
             listOf("You").forEach { name ->
-                p.addView(TextView(this).apply { text = "• $name"; setTextColor(Color.WHITE) })
+                p.addView(TextView(this).apply { text = "\u2022 $name"; setTextColor(Color.WHITE) })
             }
-            p.addView(actionButton("Leave group") { inGroup = false; GameHooks.fire("voice_group_leave"); showVoicePanel() })
+            p.addView(actionButton("Leave group") {
+                inGroup = false; GameHooks.fire("voice_group_leave"); showVoicePanel()
+            }, gap)
         }
         voicePanel = p
         addOverlay(p, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(80)))
+        p.popIn()
+        p.bounceText()
     }
 }
