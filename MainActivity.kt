@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -35,6 +36,9 @@ class MainActivity : Activity() {
     private lateinit var accountBtn: View
     private lateinit var worldsList: LinearLayout
     private lateinit var replaysList: LinearLayout
+    private lateinit var replaySearch: EditText
+    private lateinit var sortBtn: Button
+    private var replayNewestFirst = true
     private var pendingExport: World? = null
     private var pendingReplay: Replay? = null
 
@@ -142,14 +146,30 @@ class MainActivity : Activity() {
         setContentView(root)
         root.bounceText()
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-        }
+        askAudioPermission()
     }
 
     override fun onResume() {
         super.onResume()
         if (::filesView.isInitialized && filesView.visibility == View.VISIBLE) refreshReplays()
+    }
+
+    // ---------- permissions ----------
+    private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Asks for the microphone (and notifications on Android 13+) if they have not been allowed yet. */
+    private fun askAudioPermission() {
+        val missing = mutableListOf<String>()
+        if (!micGranted()) missing.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
+    }
+
+    private fun startBubble() {
+        val i = Intent(this, BubbleService::class.java)
+        if (micGranted() && Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
     }
 
     // ---------- UI helpers ----------
@@ -234,6 +254,32 @@ class MainActivity : Activity() {
 
         col.addView(label("Replays", 20f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        replaySearch = EditText(this).apply {
+            hint = "Search replays"
+            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            isSingleLine = true
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundBg(0xFF2A2E35.toInt(), dp(10).toFloat())
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) { refreshReplays() }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        sortBtn = smallBtn("Newest") {
+            replayNewestFirst = !replayNewestFirst
+            sortBtn.text = if (replayNewestFirst) "Newest" else "Oldest"
+            refreshReplays()
+        }
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tools.addView(replaySearch, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        tools.addView(sortBtn)
+        tools.addView(smallBtn("Refresh") { refreshReplays() })
+        col.addView(tools, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+
         replaysList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(replaysList)
 
@@ -242,58 +288,135 @@ class MainActivity : Activity() {
 
     private fun refreshReplays() {
         replaysList.removeAllViews()
-        val replays = ReplayStore.list(this)
+        val q = replaySearch.text.toString().trim()
+        var replays = ReplayStore.list(this)
+        if (q.isNotEmpty()) {
+            replays = replays.filter { r ->
+                r.name.contains(q, ignoreCase = true) || r.tracks.any { it.player.contains(q, ignoreCase = true) }
+            }
+        }
+        replays = if (replayNewestFirst) replays.sortedByDescending { it.createdAt } else replays.sortedBy { it.createdAt }
+
         if (replays.isEmpty()) {
             replaysList.addView(TextView(this).apply {
-                text = "No replays yet. Turn on Replay mod in the bubble menu while you play."
+                text = if (q.isEmpty()) "No replays yet. Turn on Replay mod in the bubble menu while you play."
+                else "No replays match \"$q\"."
                 setTextColor(Color.GRAY); setPadding(0, dp(12), 0, dp(12))
             })
             replaysList.bounceText()
             return
         }
+
         replays.forEach { r ->
             val rowView = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(6), 0, dp(6))
             }
-            rowView.addView(label(r.name + "  \u2022  " + fmtTime(r.durationMs), 16f),
-                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            names.addView(label(r.name, 16f))
+            names.addView(TextView(this).apply {
+                text = fmtTime(r.durationMs) + "  \u2022  " + r.tracks.size + " players  \u2022  " +
+                        java.text.DateFormat.getDateInstance().format(java.util.Date(r.createdAt))
+                setTextColor(Color.GRAY); textSize = 12f
+            })
+            rowView.addView(names, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             rowView.addView(smallBtn("Edit") {
                 startActivity(Intent(this, ReplayEditorActivity::class.java).putExtra("id", r.id))
             })
-            rowView.addView(smallBtn("Download") {
-                pendingReplay = r
-                startActivityForResult(
-                    Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("application/json")
-                        .putExtra(Intent.EXTRA_TITLE, r.name.replace(" ", "_").replace(":", "-") + ".json"),
-                    REQ_EXPORT_REPLAY
-                )
-            })
-            rowView.addView(smallBtn("Blender") {
-                pendingReplay = r
-                startActivityForResult(
-                    Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("text/x-python")
-                        .putExtra(Intent.EXTRA_TITLE, r.name.replace(" ", "_").replace(":", "-") + "_blender.py"),
-                    REQ_EXPORT_BLENDER
-                )
-            })
-            rowView.addView(smallBtn("Delete") {
-                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle("Delete replay?")
-                    .setMessage(r.name)
-                    .setPositiveButton("Delete") { _, _ ->
-                        ReplayStore.delete(this, r.id)
-                        refreshReplays()
+            rowView.addView(smallBtn("\u22EE") { }.also { btn ->
+                btn.setOnClickListener { v ->
+                    PopupMenu(this, v).apply {
+                        menu.add(0, 1, 0, "Info & rename")
+                        menu.add(0, 2, 1, "Download")
+                        menu.add(0, 3, 2, "Export to Blender")
+                        menu.add(0, 4, 3, "Delete")
+                        setOnMenuItemClickListener { item ->
+                            when (item.itemId) {
+                                1 -> showReplayInfo(r)
+                                2 -> downloadReplay(r)
+                                3 -> exportBlender(r)
+                                4 -> confirmDeleteReplay(r)
+                            }
+                            true
+                        }
+                        show()
                     }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                }
             })
             replaysList.addView(rowView)
             rowView.bounceText()
         }
+    }
+
+    private fun safeFileName(r: Replay) = r.name.replace(" ", "_").replace(":", "-")
+
+    private fun downloadReplay(r: Replay) {
+        pendingReplay = r
+        startActivityForResult(
+            Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, safeFileName(r) + ".json"),
+            REQ_EXPORT_REPLAY
+        )
+    }
+
+    private fun exportBlender(r: Replay) {
+        pendingReplay = r
+        startActivityForResult(
+            Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/x-python")
+                .putExtra(Intent.EXTRA_TITLE, safeFileName(r) + "_blender.py"),
+            REQ_EXPORT_BLENDER
+        )
+    }
+
+    private fun confirmDeleteReplay(r: Replay) {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Delete replay?")
+            .setMessage(r.name)
+            .setPositiveButton("Delete") { _, _ ->
+                ReplayStore.delete(this, r.id)
+                refreshReplays()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Replay settings like the docs describe: metadata plus rename. */
+    private fun showReplayInfo(r: Replay) {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), 0)
+        }
+        val name = EditText(this).apply { setText(r.name); isSingleLine = true }
+        val size = ReplayStore.sizeOf(this, r.id)
+        val info = TextView(this).apply {
+            text = "Recorded: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(r.createdAt)) + "\n" +
+                    "Length: " + fmtTime(r.durationMs) + "\n" +
+                    "File: " + r.id + ".json (" + String.format("%.1f KB", size / 1024.0) + ")\n" +
+                    "Players: " + r.tracks.size + "   Blocks: " + r.blocks.size + "\n" +
+                    "Resource pack changes: " + r.packEvents.size + "   Voice events: " + r.voiceEvents.size
+            setPadding(0, dp(10), 0, 0)
+        }
+        col.addView(name)
+        col.addView(info)
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Replay settings")
+            .setView(col)
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString()
+                val bad = Regex("[<>:\"/\\\\|?*]")
+                if (n.isBlank() || bad.containsMatchIn(n) || n.endsWith(" ") || n.endsWith(".")) {
+                    toast("Names can't be empty, contain < > : \" / \\ | ? * or end with a space or period")
+                } else {
+                    r.name = n
+                    ReplayStore.save(this, r)
+                    refreshReplays()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun refreshWorlds() {
@@ -478,10 +601,23 @@ class MainActivity : Activity() {
             text = "Enter"; isAllCaps = false
             setOnClickListener { lookupXuid(xuid.text.toString().trim(), result) }
         }
+        val vcfg = getSharedPreferences("voice", MODE_PRIVATE)
+        val server = EditText(this).apply {
+            hint = "Voice server (host:port)"
+            setText(vcfg.getString("server", ""))
+            isSingleLine = true
+        }
+        val group = EditText(this).apply {
+            hint = "Voice group (default: main)"
+            setText(vcfg.getString("group", "main"))
+            isSingleLine = true
+        }
         col.addView(email)
         col.addView(xuid)
         col.addView(enter)
         col.addView(result)
+        col.addView(server)
+        col.addView(group)
         col.addView(TextView(this).apply {
             text = "Never type your password here. It is not needed."
             textSize = 12f
@@ -500,6 +636,10 @@ class MainActivity : Activity() {
                     toast("Enter your XUID")
                 } else {
                     acc.edit().putString("email", e).putString("xuid", x).apply()
+                    vcfg.edit()
+                        .putString("server", server.text.toString().trim())
+                        .putString("group", group.text.toString().trim().ifEmpty { "main" })
+                        .apply()
                     GameHooks.fire("account_saved")
                     toast("Account saved")
                 }
@@ -607,6 +747,14 @@ class MainActivity : Activity() {
         val pkg = input.text.toString().trim()
         if (pkg.isEmpty()) { toast("Enter a package ID first"); return }
 
+        // The microphone is needed for voice chat: ask once before launching
+        if (!micGranted() && !prefs.getBoolean("mic_asked", false)) {
+            prefs.edit().putBoolean("mic_asked", true).apply()
+            askAudioPermission()
+            toast("Allow the microphone, then press Launch again")
+            return
+        }
+
         if (!Settings.canDrawOverlays(this)) {
             toast("Allow \"Display over other apps\", then press Launch again")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -628,7 +776,9 @@ class MainActivity : Activity() {
                     toast("\"$pkg\" is not installed on this device")
                 } else {
                     GameHooks.fire("force_vibrant_visuals_optimized")
-                    startService(Intent(this, BubbleService::class.java))
+                    val rep = Injector.prepare(this)
+                    if (rep.libraries.isNotEmpty()) toast(rep.message)
+                    startBubble()
                     if (prefs.getInt("pack_version", 0) != ClientPack.VERSION && installClientPack(pkg)) {
                         // Minecraft opens and imports the client pack itself
                         prefs.edit().putInt("pack_version", ClientPack.VERSION).apply()

@@ -2,7 +2,13 @@ package com.example.bedrocklauncher
 
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -49,6 +55,36 @@ class BubbleService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsForeground()
+        return START_NOT_STICKY
+    }
+
+    /** Runs as a microphone foreground service so voice chat keeps working while Minecraft is on screen. */
+    private fun startAsForeground() {
+        if (!micGranted()) return
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val b = if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(
+                    NotificationChannel("spry", "Spry CLIENT BE", NotificationManager.IMPORTANCE_LOW)
+                )
+                Notification.Builder(this, "spry")
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val n = b.setContentTitle("Spry CLIENT BE")
+                .setContentText("Overlay and voice chat are running")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .build()
+            if (Build.VERSION.SDK_INT >= 30) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            else startForeground(1, n)
+        } catch (e: Exception) {
+            // keep running as a normal service
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -63,6 +99,7 @@ class BubbleService : Service() {
         if (Recorder.recording) Recorder.stop(this)
         GameHooks.set("replay", false)
         VoiceState.listener = null
+        VoiceNet.stop()
         added.toList().forEach { removeOverlay(it) }
         super.onDestroy()
     }
@@ -516,7 +553,11 @@ class BubbleService : Service() {
     private fun showVoiceButton(on: Boolean) {
         removeOverlay(voiceBtn); voiceBtn = null
         removeOverlay(voicePanel); voicePanel = null
-        if (!on) return
+        if (!on) {
+            VoiceNet.stop()
+            GameHooks.set("voice_chat", false)
+            return
+        }
         val b = PixelMicView(this)
         b.active = GameHooks.get("voice_chat")
         b.bounceOnPress()
@@ -528,15 +569,78 @@ class BubbleService : Service() {
         b.popIn()
     }
 
+    private fun micGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun voicePrefs() = getSharedPreferences("voice", MODE_PRIVATE)
+
+    /** Turns the microphone + network voice chat on or off. */
+    private fun setVoice(on: Boolean) {
+        if (!on) {
+            VoiceNet.stop()
+            (voiceBtn as? PixelMicView)?.active = false
+            return
+        }
+        if (!micGranted()) {
+            // ask for the microphone; the user turns voice chat on again afterwards
+            startActivity(Intent(this, PermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            voiceFailed("Allow the microphone, then turn voice chat on again")
+            return
+        }
+        val server = voicePrefs().getString("server", "") ?: ""
+        if (server.isBlank()) {
+            voiceFailed("Set the voice server first (Home tab, Add Minecraft account)")
+            return
+        }
+        val group = voicePrefs().getString("group", "main") ?: "main"
+        VoiceNet.start(server, ownName(), group) { msg ->
+            ui.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+        }
+        (voiceBtn as? PixelMicView)?.active = true
+    }
+
+    private fun voiceFailed(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        GameHooks.set("voice_chat", false)
+        (voiceBtn as? PixelMicView)?.active = false
+        ui.post { showVoicePanel() }
+    }
+
+    private fun restartVoice() {
+        if (VoiceNet.running) {
+            VoiceNet.stop()
+            ui.postDelayed({ setVoice(true) }, 400)
+        }
+    }
+
     private fun showVoicePanel() {
         removeOverlay(voicePanel)
         val p = panel()
         val gap = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = dp(6) }
-        p.addView(moduleCard("Turn on voice chat", "voice_chat") {
-            GameHooks.fire("voice_$it")
-            (voiceBtn as? PixelMicView)?.active = it
-        }, gap)
+
+        p.addView(moduleCard("Turn on voice chat", "voice_chat") { setVoice(it) }, gap)
+        p.addView(moduleCard("Test mode (ignore distance)", "voice_test") { VoiceNet.testMode = it }, gap)
+
+        p.addView(TextView(this).apply {
+            text = "Players you can hear (within " + VoiceNet.RADIUS.toInt() + " blocks):"
+            setTextColor(Color.LTGRAY)
+        })
+        val heard = VoiceState.knownPlayers().filter { it != ownName() }
+        if (heard.isEmpty()) {
+            p.addView(TextView(this).apply { text = "\u2022 nobody yet"; setTextColor(Color.GRAY) })
+        } else {
+            heard.forEach { n ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(TextView(this).apply { text = "\u2022 $n"; setTextColor(Color.WHITE) })
+                if (VoiceState.isSpeaking(n)) {
+                    row.addView(PixelSpeakerView(this),
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            .apply { leftMargin = dp(8) })
+                }
+                p.addView(row)
+            }
+        }
+
         p.addView(actionButton("Test speaking icon") {
             if (!GameHooks.get("own_name_tag")) {
                 Toast.makeText(this, "Turn on Own name tag to see the icon", Toast.LENGTH_SHORT).show()
@@ -544,22 +648,32 @@ class BubbleService : Service() {
             VoiceState.setSpeaking(ownName(), true)
             ui.postDelayed({ VoiceState.setSpeaking(ownName(), false) }, 2500)
         }, gap)
+
+        val group = voicePrefs().getString("group", "main") ?: "main"
+        p.addView(TextView(this).apply {
+            text = "Voice group: $group"; setTextColor(Color.LTGRAY)
+            setPadding(0, dp(8), 0, dp(4))
+        })
         if (!inGroup) {
             p.addView(actionButton("Create group") {
-                inGroup = true; GameHooks.fire("voice_group_create"); showVoicePanel()
+                val code = "g" + (1000..9999).random()
+                voicePrefs().edit().putString("group", code).apply()
+                inGroup = true
+                GameHooks.fire("voice_group_create")
+                Toast.makeText(this, "Group $code. Friends type it as Voice group in Add Minecraft account", Toast.LENGTH_LONG).show()
+                restartVoice()
+                showVoicePanel()
             }, gap)
         } else {
-            p.addView(TextView(this).apply {
-                text = "Players in group (launcher users with voice chat on):"
-                setTextColor(Color.LTGRAY)
-            })
-            listOf("You").forEach { name ->
-                p.addView(TextView(this).apply { text = "\u2022 $name"; setTextColor(Color.WHITE) })
-            }
             p.addView(actionButton("Leave group") {
-                inGroup = false; GameHooks.fire("voice_group_leave"); showVoicePanel()
+                voicePrefs().edit().putString("group", "main").apply()
+                inGroup = false
+                GameHooks.fire("voice_group_leave")
+                restartVoice()
+                showVoicePanel()
             }, gap)
         }
+
         voicePanel = p
         addOverlay(p, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(80)))
         p.popIn()

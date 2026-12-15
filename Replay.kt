@@ -8,7 +8,17 @@ import java.io.File
 
 fun fmtTime(ms: Long): String = String.format("%d:%02d", ms / 60000, (ms / 1000) % 60)
 
-data class Keyframe(val timeMs: Long, val x: Float, val z: Float, val yaw: Float)
+/** Easing curves from the replay docs: linear, ease in, ease out, ease in+out, hold. */
+fun ease(kind: String, t: Float): Float = when (kind) {
+    "linear" -> t
+    "ease_in" -> t * t * t
+    "ease_out" -> 1f - (1f - t) * (1f - t) * (1f - t)
+    "ease_in_out" -> if (t < 0.5f) 4f * t * t * t else 1f - Math.pow(-2.0 * t + 2.0, 3.0).toFloat() / 2f
+    "hold" -> 0f
+    else -> t
+}
+
+data class Keyframe(val timeMs: Long, val x: Float, val z: Float, val yaw: Float, val easing: String = "ease_in_out")
 
 /** The resource packs the main user had active from this moment on. */
 data class PackEvent(val timeMs: Long, val packs: List<String>)
@@ -47,8 +57,10 @@ class Replay(
         while (i < k.size - 1 && k[i + 1].timeMs < ms) i++
         val a = k[i]
         val b = k[i + 1]
-        val f = (ms - a.timeMs).toFloat() / (b.timeMs - a.timeMs).toFloat()
-        return floatArrayOf(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f, a.yaw + (b.yaw - a.yaw) * f)
+        val t = ease(a.easing, (ms - a.timeMs).toFloat() / (b.timeMs - a.timeMs).toFloat())
+        // turn the short way round (350 -> 10 passes through 0, not backwards through 340)
+        val dyaw = (((b.yaw - a.yaw) % 360f) + 540f) % 360f - 180f
+        return floatArrayOf(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.yaw + dyaw * t)
     }
 
     /** Resource packs that were active at the given time. */
@@ -92,6 +104,7 @@ class Replay(
             ko.put("x", kf.x.toDouble())
             ko.put("z", kf.z.toDouble())
             ko.put("yaw", kf.yaw.toDouble())
+            ko.put("easing", kf.easing)
             k.put(ko)
         }
         o.put("keyframes", k)
@@ -145,7 +158,7 @@ class Replay(
             for (i in 0 until k.length()) {
                 val ko = k.getJSONObject(i)
                 r.keyframes.add(
-                    Keyframe(ko.getLong("t"), ko.getDouble("x").toFloat(), ko.getDouble("z").toFloat(), ko.getDouble("yaw").toFloat())
+                    Keyframe(ko.getLong("t"), ko.getDouble("x").toFloat(), ko.getDouble("z").toFloat(), ko.getDouble("yaw").toFloat(), ko.optString("easing", "ease_in_out"))
                 )
             }
             val pk = o.optJSONArray("resourcePacks") ?: JSONArray()
@@ -185,6 +198,8 @@ object ReplayStore {
     fun save(ctx: Context, r: Replay) {
         File(dir(ctx), r.id + ".json").writeText(r.toJson().toString())
     }
+
+    fun sizeOf(ctx: Context, id: String): Long = File(dir(ctx), "$id.json").length()
 
     fun delete(ctx: Context, id: String) {
         File(dir(ctx), "$id.json").delete()

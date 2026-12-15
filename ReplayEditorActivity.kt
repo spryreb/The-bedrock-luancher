@@ -213,11 +213,15 @@ class ReplayEditorActivity : Activity() {
     private var playing = false
     private var timeMs = 0L
     private var mode = Mode.EDIT
+    private var speed = 1f
+    private var easing = "ease_in_out"
+    private lateinit var speedBtn: Button
+    private lateinit var easingBtn: Button
 
     private val tick = object : Runnable {
         override fun run() {
             if (playing) {
-                timeMs += 33
+                timeMs += (33 * speed).toLong()
                 if (timeMs >= timelineLen()) {
                     timeMs = timelineLen(); playing = false; playBtn.text = "Start"
                 }
@@ -283,6 +287,7 @@ class ReplayEditorActivity : Activity() {
         side.addView(modeText)
         side.addView(sideBtn("Go spectate") { setMode(Mode.SPECTATE) })
         side.addView(sideBtn("First person") { setMode(Mode.FIRST_PERSON) })
+        side.addView(sideBtn("Players") { showPlayerMenu() })
         side.addView(sideBtn("Add camera") { addCamera() })
         side.addView(sideBtn("Save") {
             ReplayStore.save(this, replay)
@@ -332,6 +337,25 @@ class ReplayEditorActivity : Activity() {
         bar.addView(kfBtn, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
         root.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
             leftMargin = dp(150)
+        })
+
+        // ---- playback controls row (back/forward, speed, easing) ----
+        val ctl = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        ctl.addView(chip("-10s") { seekBy(-10000) })
+        ctl.addView(chip("-5s") { seekBy(-5000) })
+        ctl.addView(chip("+5s") { seekBy(5000) })
+        ctl.addView(chip("+15s") { seekBy(15000) })
+        speedBtn = chip("1x") { cycleSpeed() }
+        ctl.addView(speedBtn)
+        easingBtn = chip("Ease in+out") { cycleEasing() }
+        ctl.addView(easingBtn)
+        root.addView(ctl, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+            leftMargin = dp(150)
+            bottomMargin = dp(58)
         })
 
         // ---- joystick (spectate only) ----
@@ -414,6 +438,88 @@ class ReplayEditorActivity : Activity() {
                 (if (inv.isEmpty()) "No inventory data recorded" else inv.joinToString("\n"))
     }
 
+    private fun chip(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; isAllCaps = false; setTextColor(0xFFFFFFFF.toInt()); textSize = 12f
+        background = roundBg(0xCC2A2E35.toInt(), dp(10).toFloat())
+        setPadding(dp(10), 0, dp(10), 0)
+        minimumWidth = 0
+        minWidth = 0
+        layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).apply { rightMargin = dp(6) }
+        bounceOnPress()
+        setOnClickListener { onClick() }
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        timeMs = (timeMs + deltaMs).coerceIn(0L, timelineLen())
+        seek.progress = timeMs.toInt()
+    }
+
+    private fun cycleSpeed() {
+        val steps = listOf(0.25f, 0.5f, 1f, 2f, 4f)
+        speed = steps[(steps.indexOf(speed) + 1) % steps.size]
+        speedBtn.text = (if (speed < 1f) speed.toString() else speed.toInt().toString()) + "x"
+    }
+
+    private fun cycleEasing() {
+        val kinds = listOf("linear", "ease_in", "ease_out", "ease_in_out", "hold")
+        easing = kinds[(kinds.indexOf(easing) + 1) % kinds.size]
+        easingBtn.text = when (easing) {
+            "linear" -> "Linear"
+            "ease_in" -> "Ease in"
+            "ease_out" -> "Ease out"
+            "ease_in_out" -> "Ease in+out"
+            else -> "Hold"
+        }
+        Toast.makeText(this, "New keyframes use: " + easingBtn.text, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Like the replay docs' player menu: search recorded players, teleport the camera to one. */
+    private fun showPlayerMenu() {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+        }
+        val search = EditText(this).apply { hint = "Search players"; isSingleLine = true }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var dialog: android.app.AlertDialog
+
+        fun fill(q: String) {
+            list.removeAllViews()
+            val shown = replay.tracks.filter { posAt(it, timeMs) != null && it.player.contains(q, ignoreCase = true) }
+            if (shown.isEmpty()) {
+                list.addView(TextView(this).apply { text = "No recorded players here"; setPadding(0, dp(12), 0, dp(12)) })
+            }
+            shown.forEach { t ->
+                list.addView(Button(this).apply {
+                    text = "Teleport to " + t.player
+                    isAllCaps = false
+                    setOnClickListener {
+                        val p = posAt(t, timeMs)
+                        if (p != null) { preview.camX = p[0]; preview.camZ = p[1] }
+                        setMode(Mode.SPECTATE)
+                        dialog.dismiss()
+                    }
+                })
+            }
+        }
+
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) { fill(s?.toString() ?: "") }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        col.addView(search)
+        col.addView(ScrollView(this).apply { addView(list) })
+        fill("")
+
+        dialog = android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Recorded players")
+            .setView(col)
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.show()
+    }
+
     private fun addCamera() {
         replay.hasCamera = true
         preview.showCamera = true
@@ -426,7 +532,7 @@ class ReplayEditorActivity : Activity() {
             return
         }
         replay.keyframes.removeAll { it.timeMs == timeMs }
-        replay.keyframes.add(Keyframe(timeMs, preview.camX, preview.camZ, preview.camYaw))
+        replay.keyframes.add(Keyframe(timeMs, preview.camX, preview.camZ, preview.camYaw, easing))
         replay.keyframes.sortBy { it.timeMs }
         Toast.makeText(this, "Keyframe added at " + fmtTime(timeMs), Toast.LENGTH_SHORT).show()
     }

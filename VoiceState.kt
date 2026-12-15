@@ -5,7 +5,7 @@ import android.os.Looper
 
 /**
  * Who is talking in proximity voice chat right now.
- * The voice module (or any code that hears players) calls setSpeaking(name, true/false).
+ * VoiceNet (and anything else that hears players) calls setSpeaking(name, true/false).
  * The name-tag HUD and the replay recorder both listen to this.
  */
 object VoiceState {
@@ -17,12 +17,21 @@ object VoiceState {
     var listener: (() -> Unit)? = null
 
     fun setSpeaking(name: String, on: Boolean) {
+        var changed = false
+        var flipped = false
         synchronized(this) {
-            known.add(name)
+            if (known.add(name)) changed = true
+            val was = name in speaking
             if (on) speaking.add(name) else speaking.remove(name)
+            if (was != on) { changed = true; flipped = true }
         }
-        Recorder.voice(name, on)
-        main.post { listener?.invoke() }
+        if (flipped) Recorder.voice(name, on) // only real start/stop moments go into replays
+        if (changed) main.post { listener?.invoke() }
+    }
+
+    fun seen(name: String) {
+        val added = synchronized(this) { known.add(name) }
+        if (added) main.post { listener?.invoke() }
     }
 
     fun isSpeaking(name: String): Boolean = synchronized(this) { name in speaking }
