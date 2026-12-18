@@ -1,0 +1,9 @@
+In src/modules/ModuleRegistry.cpp make TWO small additions:
+
+1) Near the top, under the other #include lines, add:
+
+#include "misc/replayrecorder.hpp"
+
+2) At the very bottom, inside registerAllModules(), add one line under the last registry.emplace line:
+
+    registry.emplace<ReplayRecorderModule>();
