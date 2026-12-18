@@ -592,7 +592,7 @@ class BubbleService : Service() {
             return
         }
         val group = voicePrefs().getString("group", "main") ?: "main"
-        VoiceNet.start(server, ownName(), group) { msg ->
+        VoiceNet.start(applicationContext, server, ownName(), group) { msg ->
             ui.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
         }
         (voiceBtn as? PixelMicView)?.active = true
@@ -619,7 +619,12 @@ class BubbleService : Service() {
             .apply { bottomMargin = dp(6) }
 
         p.addView(moduleCard("Turn on voice chat", "voice_chat") { setVoice(it) }, gap)
-        p.addView(moduleCard("Test mode (ignore distance)", "voice_test") { VoiceNet.testMode = it }, gap)
+        p.addView(moduleCard("Call mode (hear everyone)", "voice_call") { VoiceNet.callMode = it }, gap)
+        p.addView(moduleCard("Mute microphone", "voice_mute") {
+            VoiceNet.muted = it
+            (voiceBtn as? PixelMicView)?.active = VoiceNet.running && !it
+        }, gap)
+        p.addView(moduleCard("Use earpiece / headset", "voice_earpiece") { VoiceNet.setSpeaker(!it) }, gap)
 
         p.addView(TextView(this).apply {
             text = "Players you can hear (within " + VoiceNet.RADIUS.toInt() + " blocks):"

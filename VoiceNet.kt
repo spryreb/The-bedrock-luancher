@@ -1,6 +1,8 @@
 package com.example.bedrocklauncher
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
@@ -47,7 +49,7 @@ object MuLaw {
  * Incoming audio is played quieter the farther away the speaker is.
  *
  * The game-side module must call setMyPosition(x, y, z) so the server knows who is close to whom.
- * Until a position is known (and testMode is off) nothing is relayed, so nobody is heard by accident.
+ * Until a position is known (and callMode is off) nothing is relayed, so nobody is heard by accident.
  */
 object VoiceNet {
     const val RADIUS = 32f
@@ -62,7 +64,23 @@ object VoiceNet {
 
     /** When on, distance is ignored (everyone is "at 0,0,0"). Both sides need it on to test. */
     @Volatile
-    var testMode = false
+    var callMode = false
+
+    /** Mic stays open but nothing is sent while muted. */
+    @Volatile
+    var muted = false
+
+    @Volatile
+    var speaker = true
+
+    private var audioMgr: AudioManager? = null
+    private var prevMode = AudioManager.MODE_NORMAL
+
+    /** Speaker (loud, for gaming) or earpiece/headset, like switching a phone call. */
+    fun setSpeaker(on: Boolean) {
+        speaker = on
+        audioMgr?.isSpeakerphoneOn = on
+    }
 
     @Volatile private var hasPos = false
     @Volatile private var px = 0f
@@ -74,9 +92,17 @@ object VoiceNet {
         px = x; py = y; pz = z; hasPos = true
     }
 
-    fun start(server: String, name: String, group: String, status: (String) -> Unit) {
+    fun start(ctx: Context, server: String, name: String, group: String, status: (String) -> Unit) {
         if (running) stop()
         running = true
+        // Behave like a phone call: voice-call audio mode with echo control
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            prevMode = am.mode
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            am.isSpeakerphoneOn = speaker
+            audioMgr = am
+        } catch (_: Exception) {}
         Thread {
             try {
                 val parts = server.trim().split(":")
@@ -98,6 +124,10 @@ object VoiceNet {
 
     fun stop() {
         running = false
+        try {
+            audioMgr?.let { it.mode = prevMode; it.isSpeakerphoneOn = false }
+        } catch (_: Exception) {}
+        audioMgr = null
         try { socket?.close() } catch (_: Exception) {}
         socket = null
     }
@@ -126,6 +156,18 @@ object VoiceNet {
             return
         }
         rec.startRecording()
+        var aec: android.media.audiofx.AcousticEchoCanceler? = null
+        var ns: android.media.audiofx.NoiseSuppressor? = null
+        try {
+            if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                aec = android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)
+                aec?.enabled = true
+            }
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                ns = android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId)
+                ns?.enabled = true
+            }
+        } catch (_: Exception) {}
 
         val pcm = ShortArray(FRAME)
         val payload = ByteArray(FRAME)
@@ -142,7 +184,7 @@ object VoiceNet {
                 for (i in 0 until n) sum += pcm[i] * pcm[i].toDouble()
                 if (sqrt(sum / n) > 600) lastLoud = now
 
-                val active = lastLoud != 0L && now - lastLoud < 300
+                val active = !muted && lastLoud != 0L && now - lastLoud < 300
                 if (active != talking) { talking = active; VoiceState.setSpeaking(name, talking) }
 
                 if (active) {
@@ -157,6 +199,7 @@ object VoiceNet {
             }
         } finally {
             if (talking) VoiceState.setSpeaking(name, false)
+            try { aec?.release(); ns?.release() } catch (_: Exception) {}
             try { rec.stop() } catch (_: Exception) {}
             rec.release()
         }
@@ -172,9 +215,9 @@ object VoiceNet {
         buf.put(type.toByte())
         buf.put(nb.size.toByte()); buf.put(nb)
         buf.put(gb.size.toByte()); buf.put(gb)
-        if (testMode) { buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(0f) }
+        if (callMode) { buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(0f) }
         else { buf.putFloat(px); buf.putFloat(py); buf.putFloat(pz) }
-        buf.put((if (hasPos || testMode) 1 else 0).toByte())
+        buf.put((if (hasPos || callMode) 1 else 0).toByte())
         buf.put(audio, 0, len)
         try { sock.send(DatagramPacket(buf.array(), buf.position(), addr, port)) } catch (_: Exception) {}
     }
@@ -233,7 +276,7 @@ object VoiceNet {
             val name = String(nameBytes, Charsets.UTF_8)
 
             val gain: Float
-            if (testMode) {
+            if (callMode) {
                 gain = 1f
             } else {
                 if (!hasPos) return

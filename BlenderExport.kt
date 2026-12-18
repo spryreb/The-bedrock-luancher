@@ -112,8 +112,17 @@ scene.camera = cam
 kfs = DATA.get("keyframes", [])
 if kfs:
     for k in kfs:
-        cam.location = mc(k["x"], CAM_HEIGHT, k["z"])
-        cam.rotation_euler = (math.radians(60), 0, math.radians(-k["yaw"] - 90))
+        if "pitch" in k:
+            # camera path imported from a Playback project: full 3D pose
+            cam.location = mc(k["x"], k.get("y", CAM_HEIGHT), k["z"])
+            cam.rotation_euler = (math.radians(90 + k["pitch"]), 0, math.radians(k["yaw"] + 180))
+            if "fov" in k:
+                vertical = math.radians(k["fov"])
+                cam_data.angle = 2 * math.atan(math.tan(vertical / 2) * 16 / 9)
+                cam_data.keyframe_insert(data_path="lens", frame=frame_of(k["t"]))
+        else:
+            cam.location = mc(k["x"], CAM_HEIGHT, k["z"])
+            cam.rotation_euler = (math.radians(60), 0, math.radians(-k["yaw"] - 90))
         cam.keyframe_insert(data_path="location", frame=frame_of(k["t"]))
         cam.keyframe_insert(data_path="rotation_euler", frame=frame_of(k["t"]))
 else:

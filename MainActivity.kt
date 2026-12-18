@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private val REQ_EXPORT = 13
     private val REQ_EXPORT_REPLAY = 14
     private val REQ_EXPORT_BLENDER = 15
+    private val REQ_IMPORT_PLAYBACK = 16
+    private val REQ_IMPORT_CAMPATH = 17
 
     private val prefs by lazy { getSharedPreferences("files", MODE_PRIVATE) }
 
@@ -252,8 +254,13 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, 0)
         })
 
-        col.addView(label("Replays", 20f),
-            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        val replayHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        replayHeader.addView(label("Replays", 20f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        replayHeader.addView(smallBtn("Import .playback") { pickFile(REQ_IMPORT_PLAYBACK) })
+        col.addView(replayHeader, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
         replaySearch = EditText(this).apply {
             hint = "Search replays"
             setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
@@ -316,10 +323,23 @@ class MainActivity : Activity() {
             val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             names.addView(label(r.name, 16f))
             names.addView(TextView(this).apply {
-                text = fmtTime(r.durationMs) + "  \u2022  " + r.tracks.size + " players  \u2022  " +
-                        java.text.DateFormat.getDateInstance().format(java.util.Date(r.createdAt))
+                text = if (r.source == "playback")
+                    "Playback  \u2022  " + fmtTime(r.durationMs) + "  \u2022  " + r.worldName + "  \u2022  " + r.gameVersion
+                else
+                    fmtTime(r.durationMs) + "  \u2022  " + r.tracks.size + " players  \u2022  " +
+                            java.text.DateFormat.getDateInstance().format(java.util.Date(r.createdAt))
                 setTextColor(Color.GRAY); textSize = 12f
             })
+            if (r.thumbnail) {
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                val bmp = android.graphics.BitmapFactory.decodeFile(ReplayStore.thumbFile(this, r.id).path, opts)
+                if (bmp != null) {
+                    rowView.addView(
+                        ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.CENTER_CROP },
+                        LinearLayout.LayoutParams(dp(64), dp(40)).apply { rightMargin = dp(10) }
+                    )
+                }
+            }
             rowView.addView(names, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             rowView.addView(smallBtn("Edit") {
                 startActivity(Intent(this, ReplayEditorActivity::class.java).putExtra("id", r.id))
@@ -331,12 +351,14 @@ class MainActivity : Activity() {
                         menu.add(0, 2, 1, "Download")
                         menu.add(0, 3, 2, "Export to Blender")
                         menu.add(0, 4, 3, "Delete")
+                        menu.add(0, 5, 4, "Import camera path (.json)")
                         setOnMenuItemClickListener { item ->
                             when (item.itemId) {
                                 1 -> showReplayInfo(r)
                                 2 -> downloadReplay(r)
                                 3 -> exportBlender(r)
                                 4 -> confirmDeleteReplay(r)
+                                5 -> { pendingReplay = r; pickFile(REQ_IMPORT_CAMPATH) }
                             }
                             true
                         }
@@ -355,8 +377,8 @@ class MainActivity : Activity() {
         pendingReplay = r
         startActivityForResult(
             Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/json")
-                .putExtra(Intent.EXTRA_TITLE, safeFileName(r) + ".json"),
+                .setType(if (r.source == "playback") "application/octet-stream" else "application/json")
+                .putExtra(Intent.EXTRA_TITLE, safeFileName(r) + (if (r.source == "playback") ".playback" else ".json")),
             REQ_EXPORT_REPLAY
         )
     }
@@ -396,7 +418,16 @@ class MainActivity : Activity() {
                     "Length: " + fmtTime(r.durationMs) + "\n" +
                     "File: " + r.id + ".json (" + String.format("%.1f KB", size / 1024.0) + ")\n" +
                     "Players: " + r.tracks.size + "   Blocks: " + r.blocks.size + "\n" +
-                    "Resource pack changes: " + r.packEvents.size + "   Voice events: " + r.voiceEvents.size
+                    "Resource pack changes: " + r.packEvents.size + "   Voice events: " + r.voiceEvents.size +
+                    (if (r.source == "playback")
+                        "\n\nPlayback replay made on a PC\nWorld: " + r.worldName +
+                                "\nGame version: " + r.gameVersion +
+                                "\nOriginal file: " + r.archiveName +
+                                "\nArchive size: " + String.format("%.1f MB", r.archiveBytes / 1048576.0) +
+                                "\nRecorded data files: " + r.chunkFiles +
+                                "\nResource packs inside: " + (if (r.packFolders.isEmpty()) "none" else r.packFolders.joinToString(", ")) +
+                                "\nCamera keyframes: " + r.keyframes.size
+                    else "")
             setPadding(0, dp(10), 0, 0)
         }
         col.addView(name)
@@ -525,6 +556,41 @@ class MainActivity : Activity() {
                     toast("Saved. In Blender: Scripting > Open > Run Script")
                 } catch (e: Exception) {
                     toast("Blender export failed: ${e.message}")
+                }
+            }
+            REQ_IMPORT_PLAYBACK -> {
+                val shown = displayName(uri)
+                toast("Importing $shown ...")
+                Thread {
+                    val res = PlaybackImport.importArchive(this, uri, shown)
+                    runOnUiThread {
+                        val imported = res.replay
+                        if (imported != null) {
+                            toast("Imported \"" + imported.name + "\"")
+                            refreshReplays()
+                        } else {
+                            toast(res.error ?: "Import failed")
+                        }
+                    }
+                }.start()
+            }
+            REQ_IMPORT_CAMPATH -> {
+                val r = pendingReplay ?: return
+                try {
+                    val text = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                    val keys = PlaybackImport.readCameraPath(text)
+                    if (keys.isEmpty()) {
+                        toast("No camera keyframes found in that project file")
+                    } else {
+                        r.keyframes.clear()
+                        r.keyframes.addAll(keys)
+                        r.hasCamera = true
+                        ReplayStore.save(this, r)
+                        refreshReplays()
+                        toast("Imported " + keys.size + " camera keyframes")
+                    }
+                } catch (e: Exception) {
+                    toast("Could not read the project file: " + e.message)
                 }
             }
             REQ_IMPORT_WORLD -> sendToMinecraft(uri)

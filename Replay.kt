@@ -18,7 +18,12 @@ fun ease(kind: String, t: Float): Float = when (kind) {
     else -> t
 }
 
-data class Keyframe(val timeMs: Long, val x: Float, val z: Float, val yaw: Float, val easing: String = "ease_in_out")
+data class Keyframe(
+    val timeMs: Long, val x: Float, val z: Float, val yaw: Float,
+    val easing: String = "ease_in_out",
+    // only set for camera paths imported from a Playback project (full 3D pose)
+    val y: Float? = null, val pitch: Float? = null, val fov: Float? = null
+)
 
 /** The resource packs the main user had active from this moment on. */
 data class PackEvent(val timeMs: Long, val packs: List<String>)
@@ -47,6 +52,16 @@ class Replay(
     val voiceEvents = mutableListOf<VoiceEvent>()
     val blocks = mutableListOf<BlockEntry>()
     var hasCamera = false
+
+    // set when the replay was imported from a Playback (.playback) file made on a PC
+    var source = "recorded"
+    var worldName = ""
+    var gameVersion = ""
+    var archiveName = ""
+    var archiveBytes = 0L
+    var chunkFiles = 0
+    var thumbnail = false
+    val packFolders = mutableListOf<String>()
 
     fun cameraAt(ms: Long): FloatArray? {
         if (keyframes.isEmpty()) return null
@@ -105,6 +120,9 @@ class Replay(
             ko.put("z", kf.z.toDouble())
             ko.put("yaw", kf.yaw.toDouble())
             ko.put("easing", kf.easing)
+            kf.y?.let { ko.put("y", it.toDouble()) }
+            kf.pitch?.let { ko.put("pitch", it.toDouble()) }
+            kf.fov?.let { ko.put("fov", it.toDouble()) }
             k.put(ko)
         }
         o.put("keyframes", k)
@@ -134,6 +152,14 @@ class Replay(
             bl.put(a)
         }
         o.put("blocks", bl)
+        o.put("source", source)
+        o.put("worldName", worldName)
+        o.put("gameVersion", gameVersion)
+        o.put("archiveName", archiveName)
+        o.put("archiveBytes", archiveBytes)
+        o.put("chunkFiles", chunkFiles)
+        o.put("thumbnail", thumbnail)
+        o.put("packFolders", JSONArray(packFolders))
         return o
     }
 
@@ -158,7 +184,10 @@ class Replay(
             for (i in 0 until k.length()) {
                 val ko = k.getJSONObject(i)
                 r.keyframes.add(
-                    Keyframe(ko.getLong("t"), ko.getDouble("x").toFloat(), ko.getDouble("z").toFloat(), ko.getDouble("yaw").toFloat(), ko.optString("easing", "ease_in_out"))
+                    Keyframe(ko.getLong("t"), ko.getDouble("x").toFloat(), ko.getDouble("z").toFloat(), ko.getDouble("yaw").toFloat(), ko.optString("easing", "ease_in_out"),
+                    if (ko.has("y")) ko.getDouble("y").toFloat() else null,
+                    if (ko.has("pitch")) ko.getDouble("pitch").toFloat() else null,
+                    if (ko.has("fov")) ko.getDouble("fov").toFloat() else null)
                 )
             }
             val pk = o.optJSONArray("resourcePacks") ?: JSONArray()
@@ -177,6 +206,15 @@ class Replay(
                 val a = bl.getJSONArray(i)
                 r.blocks.add(BlockEntry(a.getInt(0), a.getInt(1), a.getInt(2), a.getString(3)))
             }
+            r.source = o.optString("source", "recorded")
+            r.worldName = o.optString("worldName", "")
+            r.gameVersion = o.optString("gameVersion", "")
+            r.archiveName = o.optString("archiveName", "")
+            r.archiveBytes = o.optLong("archiveBytes", 0L)
+            r.chunkFiles = o.optInt("chunkFiles", 0)
+            r.thumbnail = o.optBoolean("thumbnail", false)
+            val pf = o.optJSONArray("packFolders") ?: JSONArray()
+            for (i in 0 until pf.length()) r.packFolders.add(pf.getString(i))
             return r
         }
     }
@@ -199,13 +237,24 @@ object ReplayStore {
         File(dir(ctx), r.id + ".json").writeText(r.toJson().toString())
     }
 
+    fun dirPath(ctx: Context): File = dir(ctx)
+    fun archiveFile(ctx: Context, id: String): File = File(dir(ctx), "$id.playback")
+    fun thumbFile(ctx: Context, id: String): File = File(dir(ctx), "$id.png")
+
     fun sizeOf(ctx: Context, id: String): Long = File(dir(ctx), "$id.json").length()
 
     fun delete(ctx: Context, id: String) {
         File(dir(ctx), "$id.json").delete()
+        File(dir(ctx), "$id.playback").delete()
+        File(dir(ctx), "$id.png").delete()
     }
 
     fun exportTo(ctx: Context, r: Replay, out: Uri) {
+        if (r.source == "playback") {
+            // give back the original .playback file untouched
+            ctx.contentResolver.openOutputStream(out)!!.use { o -> archiveFile(ctx, r.id).inputStream().use { it.copyTo(o) } }
+            return
+        }
         ctx.contentResolver.openOutputStream(out)!!.use { it.write(r.toJson().toString(2).toByteArray()) }
     }
 }
