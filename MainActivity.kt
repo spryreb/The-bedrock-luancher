@@ -346,7 +346,7 @@ class MainActivity : Activity() {
 
         if (replays.isEmpty()) {
             replaysList.addView(TextView(this).apply {
-                text = if (q.isEmpty()) "No replays yet. Turn on Replay mod in the bubble menu while you play."
+                text = if (q.isEmpty()) "No replays yet. Record with the Replay Recorder module in BedrockTools, then tap Import replay."
                 else "No replays match \"$q\"."
                 setTextColor(Color.GRAY); setPadding(0, dp(12), 0, dp(12))
             })
@@ -366,7 +366,7 @@ class MainActivity : Activity() {
                 text = if (r.source == "playback")
                     "Playback  \u2022  " + fmtTime(r.durationMs) + "  \u2022  " + r.worldName + "  \u2022  " + r.gameVersion
                 else
-                    fmtTime(r.durationMs) + "  \u2022  " + r.tracks.size + " players  \u2022  " +
+                    fmtTime(r.durationMs) + "  \u2022  " + r.tracks.count { !it.player.startsWith("mob_") } + " players  \u2022  " +
                             java.text.DateFormat.getDateInstance().format(java.util.Date(r.createdAt))
                 setTextColor(Color.GRAY); textSize = 12f
             })
@@ -457,7 +457,7 @@ class MainActivity : Activity() {
             text = "Recorded: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(r.createdAt)) + "\n" +
                     "Length: " + fmtTime(r.durationMs) + "\n" +
                     "File: " + r.id + ".json (" + String.format("%.1f KB", size / 1024.0) + ")\n" +
-                    "Players: " + r.tracks.size + "   Blocks: " + r.blocks.size + "\n" +
+                    "Players: " + r.tracks.count { !it.player.startsWith("mob_") } + "   Mobs: " + r.tracks.count { it.player.startsWith("mob_") } + "   Blocks: " + r.blocks.size + "\n" +
                     "Resource pack changes: " + r.packEvents.size + "   Voice events: " + r.voiceEvents.size +
                     (if (r.source == "playback")
                         "\n\nPlayback replay made on a PC\nWorld: " + r.worldName +

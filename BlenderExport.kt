@@ -91,13 +91,28 @@ for entry in DATA.get("blocks", []):
 
 # ---- players ----
 voice = DATA.get("voice", [])
+EYE_OFFSET = 0.0   # raise this (try 1.62) if the first-person cameras sit too low
 for tr in DATA.get("tracks", []):
-    o = bpy.data.objects.new(tr["player"], mesh_for("player"))
-    o.scale = (0.6, 0.6, 1.8)
+    is_mob = tr["player"].startswith("mob_")
+    o = bpy.data.objects.new(tr["player"], mesh_for("mob" if is_mob else "player"))
+    o.scale = (0.4, 0.4, 0.8) if is_mob else (0.6, 0.6, 1.8)
     add(o)
+    has_rot = len(tr["points"]) > 0 and len(tr["points"][0]) >= 6
     for p in tr["points"]:
         o.location = mc(p[1], p[2], p[3])
         o.keyframe_insert(data_path="location", frame=frame_of(p[0]))
+        if len(p) >= 6:
+            o.rotation_euler = (0, 0, math.radians(p[4] + 180))
+            o.keyframe_insert(data_path="rotation_euler", frame=frame_of(p[0]))
+    if has_rot and not is_mob:
+        # a first-person camera that follows this player's eyes and view direction
+        pov_data = bpy.data.cameras.new("POV " + tr["player"])
+        pov = add(bpy.data.objects.new("POV " + tr["player"], pov_data))
+        for p in tr["points"]:
+            pov.location = mc(p[1], p[2] + EYE_OFFSET, p[3])
+            pov.rotation_euler = (math.radians(90 + p[5]), 0, math.radians(p[4] + 180))
+            pov.keyframe_insert(data_path="location", frame=frame_of(p[0]))
+            pov.keyframe_insert(data_path="rotation_euler", frame=frame_of(p[0]))
     o["speaking"] = 0.0
     o.keyframe_insert(data_path='["speaking"]', frame=1)
     for ev in voice:

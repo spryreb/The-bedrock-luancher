@@ -508,10 +508,19 @@ class BubbleService : Service() {
     }
 
     private fun stopRecording() {
+        val wasRecording = Recorder.recording
         val r = Recorder.stop(this)
         GameHooks.set("replay", false)
         updateReplayControls()
-        if (r != null) Toast.makeText(this, "Replay saved. Find it in the Files tab", Toast.LENGTH_LONG).show()
+        if (r != null) {
+            Toast.makeText(this, "Replay saved. Find it in the Files tab", Toast.LENGTH_LONG).show()
+        } else if (wasRecording) {
+            Toast.makeText(
+                this,
+                "Nothing was recorded: the launcher can't see inside the game. Use the Replay Recorder module in BedrockTools, then import its file here.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun controlBtn(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {

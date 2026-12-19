@@ -32,6 +32,22 @@ fun posAt(t: Track, ms: Long): FloatArray? {
     return floatArrayOf((a[1] + (b[1] - a[1]) * f).toFloat(), (a[3] + (b[3] - a[3]) * f).toFloat())
 }
 
+/** The direction (yaw in degrees) a recorded player is looking at the given time, if the recording has it. */
+fun yawAt(t: Track, ms: Long): Float? {
+    val p = t.points
+    if (p.isEmpty() || p.first().size < 5) return null
+    if (ms <= p.first()[0]) return p.first()[4].toFloat()
+    if (ms >= p.last()[0]) return p.last()[4].toFloat()
+    var i = 0
+    while (i < p.size - 1 && p[i + 1][0] < ms) i++
+    val a = p[i]
+    val b = p[i + 1]
+    if (a.size < 5 || b.size < 5) return null
+    val f = ((ms - a[0]) / (b[0] - a[0])).toFloat()
+    val d = (((b[4] - a[4]) % 360.0) + 540.0) % 360.0 - 180.0
+    return (a[4] + d * f).toFloat()
+}
+
 class JoystickView(ctx: Context) : View(ctx) {
     var dx = 0f
     var dy = 0f
@@ -138,14 +154,30 @@ class PreviewView(ctx: Context) : View(ctx) {
             px = sx; py = sy
         }
 
-        // recorded players
+        // recorded players (and mobs, drawn as small grey dots)
         replay?.tracks?.forEach { t ->
             val p = posAt(t, timeMs) ?: return@forEach
             val sx = w / 2f + (p[0] - cx) * scale
             val sy = h / 2f + (p[1] - cz) * scale
+            if (t.player.startsWith("mob_")) {
+                fill.color = 0x99AAAAAA.toInt()
+                c.drawCircle(sx, sy, context.dp(4).toFloat(), fill)
+                return@forEach
+            }
             val chosen = mode == Mode.FIRST_PERSON && t.player == followName
             fill.color = if (chosen) 0xFF4CAF50.toInt() else 0xFF42A5F5.toInt()
             c.drawCircle(sx, sy, context.dp(9).toFloat(), fill)
+            // which way the player is looking (yaw 0 = south, 90 = west)
+            val yaw = yawAt(t, timeMs)
+            if (yaw != null) {
+                val rad = Math.toRadians(yaw.toDouble())
+                val len = context.dp(18).toFloat()
+                c.drawLine(
+                    sx, sy,
+                    sx + (-Math.sin(rad) * len).toFloat(),
+                    sy + (Math.cos(rad) * len).toFloat(), line
+                )
+            }
             c.drawText(t.player, sx, sy - context.dp(14), label)
             if (replay?.isSpeaking(t.player, timeMs) == true) {
                 val ipx = context.dp(2).toFloat()
@@ -187,6 +219,7 @@ class PreviewView(ctx: Context) : View(ctx) {
             var best: String? = null
             var bestD = context.dp(32).toFloat()
             replay?.tracks?.forEach { t ->
+                if (t.player.startsWith("mob_")) return@forEach
                 val p = posAt(t, timeMs) ?: return@forEach
                 val sx = width / 2f + (p[0] - ctr[0]) * scale
                 val sy = height / 2f + (p[1] - ctr[1]) * scale
@@ -263,7 +296,7 @@ class ReplayEditorActivity : Activity() {
         preview = PreviewView(this)
         preview.replay = replay
         preview.showCamera = replay.hasCamera
-        val starts = replay.tracks.mapNotNull { posAt(it, 0) }
+        val starts = replay.tracks.filter { !it.player.startsWith("mob_") }.mapNotNull { posAt(it, 0) }
         if (starts.isNotEmpty()) {
             preview.camX = starts.map { it[0] }.average().toFloat()
             preview.camZ = starts.map { it[1] }.average().toFloat()
@@ -485,7 +518,7 @@ class ReplayEditorActivity : Activity() {
 
         fun fill(q: String) {
             list.removeAllViews()
-            val shown = replay.tracks.filter { posAt(it, timeMs) != null && it.player.contains(q, ignoreCase = true) }
+            val shown = replay.tracks.filter { !it.player.startsWith("mob_") && posAt(it, timeMs) != null && it.player.contains(q, ignoreCase = true) }
             if (shown.isEmpty()) {
                 list.addView(TextView(this).apply { text = "No recorded players here"; setPadding(0, dp(12), 0, dp(12)) })
             }

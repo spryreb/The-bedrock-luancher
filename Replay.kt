@@ -322,6 +322,7 @@ object Recorder {
         r.packEvents.addAll(packEvents)
         r.voiceEvents.addAll(voiceEvents)
         r.blocks.addAll(blocks)
+        if (r.tracks.isEmpty() && r.blocks.isEmpty()) return null // nothing to keep
         ReplayStore.save(ctx, r)
         return r
     }
