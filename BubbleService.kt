@@ -45,6 +45,7 @@ class BubbleService : Service() {
     private var recStartBtn: View? = null
     private var recStopBtn: View? = null
     private var inGroup = false
+    private var shaderList: LinearLayout? = null
 
     private val recTick = object : Runnable {
         override fun run() {
@@ -99,6 +100,7 @@ class BubbleService : Service() {
         GameHooks.set("replay", false)
         VoiceState.listener = null
         VoiceNet.stop()
+        ShaderStore.onChanged = null
         added.toList().forEach { removeOverlay(it) }
         super.onDestroy()
     }
@@ -242,6 +244,8 @@ class BubbleService : Service() {
     private fun hideMenu() {
         val m = menu ?: return
         menu = null
+        ShaderStore.onChanged = null
+        shaderList = null
         val card = (m as? ViewGroup)?.getChildAt(0)
         card?.animate()?.scaleX(0.94f)?.scaleY(0.94f)?.setDuration(200)?.setInterpolator(IosEase)?.start()
         m.animate().alpha(0f).setDuration(200).setInterpolator(IosEase)
@@ -331,7 +335,9 @@ class BubbleService : Service() {
 
         pages.addView(modulesPage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         pages.addView(replayPage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        val pageViews = listOf<View>(modulesPage, replayPage)
+        val shaderPage = buildShaderPage()
+        pages.addView(shaderPage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val pageViews = listOf<View>(modulesPage, replayPage, shaderPage)
 
         fun select(i: Int) {
             pageViews.forEachIndexed { idx, p -> p.visibility = if (idx == i) View.VISIBLE else View.GONE }
@@ -353,7 +359,7 @@ class BubbleService : Service() {
             text = "Spry CLIENT BE"; textSize = 14f; setTextColor(Color.WHITE)
             setPadding(0, dp(6), 0, dp(10))
         })
-        listOf("Modules", "Replay").forEachIndexed { i, name ->
+        listOf("Modules", "Replay", "Shader").forEachIndexed { i, name ->
             val t = TextView(this).apply {
                 text = name; textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
                 setPadding(dp(8), dp(12), dp(8), dp(12))
@@ -386,6 +392,110 @@ class BubbleService : Service() {
         root.animate().alpha(1f).setDuration(240).setInterpolator(IosEase).start()
         card.popIn()
         card.bounceText()
+    }
+
+    // ---------- shader tab ----------
+    private fun say(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun buildShaderPage(): View {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            visibility = View.GONE
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(TextView(this).apply {
+            text = "Shaders"; textSize = 18f; setTextColor(Color.WHITE)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(actionButton("Import shader") {
+            startActivity(Intent(this, ShaderImportActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)))
+        page.addView(top)
+
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        shaderList = list
+        page.addView(
+            ScrollView(this).apply { addView(list) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) }
+        )
+        page.addView(TextView(this).apply {
+            text = "The switch sends the pack to Minecraft. Then turn it on in Settings > Global Resources."
+            setTextColor(Color.GRAY); textSize = 12f
+        })
+        ShaderStore.onChanged = { ui.post { refreshShaderPage() } }
+        refreshShaderPage()
+        return page
+    }
+
+    private fun refreshShaderPage() {
+        val list = shaderList ?: return
+        list.removeAllViews()
+        val enabled = ShaderStore.enabledId(this)
+        val pkg = getSharedPreferences("files", MODE_PRIVATE).getString("last_pkg", "com.mojang.minecraftpe")
+            ?: "com.mojang.minecraftpe"
+        for (p in ShaderStore.list(this)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(12), dp(12))
+                background = roundBg(0xFF262A31.toInt(), dp(14).toFloat())
+            }
+            val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            names.addView(TextView(this).apply {
+                text = p.name + (if (p.builtIn) "  (default)" else "")
+                setTextColor(Color.WHITE); textSize = 16f
+            })
+            names.addView(TextView(this).apply {
+                text = "v" + p.version + (if (p.pbr) "  \u2022  needs Vibrant Visuals" else "") +
+                        (if (p.missing) "  \u2022  file not in this build" else "")
+                setTextColor(Color.GRAY); textSize = 12f
+            })
+            row.addView(names, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+            val toggle = PillToggle(this)
+            toggle.toggleTo(enabled == p.id, false)
+            toggle.onChange = { on ->
+                if (!on) {
+                    ShaderStore.setEnabled(this, null)
+                    ShaderStore.markInstalled(this, p.id, false)
+                    say("Off here. Turn it off in Settings > Global Resources too.")
+                } else if (p.missing) {
+                    say("The default shader file is not in this build yet.")
+                    ui.post { refreshShaderPage() }
+                } else {
+                    ShaderStore.setEnabled(this, p.id)
+                    say("Handing " + p.name + " to Minecraft...")
+                    ShaderStore.handOver(this, pkg, p.id) { msg -> say(msg) }
+                }
+            }
+            row.addView(toggle)
+            if (!p.builtIn) {
+                row.addView(deleteShaderButton(p),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply { leftMargin = dp(8) })
+            }
+            list.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = dp(8) })
+        }
+        list.bounceText()
+    }
+
+    /** Two taps: the first arms it ("Sure?"), the second deletes. */
+    private fun deleteShaderButton(p: ShaderStore.Pack): View {
+        val b = actionButton("Delete") {}
+        var armed = false
+        b.setOnClickListener {
+            if (!armed) {
+                armed = true
+                b.text = "Sure?"
+                ui.postDelayed({ armed = false; b.text = "Delete" }, 3000)
+            } else {
+                ShaderStore.delete(this, p.id)
+            }
+        }
+        return b
     }
 
     // ---------- recorder ----------
