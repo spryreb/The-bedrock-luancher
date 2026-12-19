@@ -77,7 +77,7 @@ object VoiceNet {
     private var prevMode = AudioManager.MODE_NORMAL
 
     /** Speaker (loud, for gaming) or earpiece/headset, like switching a phone call. */
-    fun setSpeaker(on: Boolean) {
+    fun switchSpeaker(on: Boolean) {
         speaker = on
         audioMgr?.isSpeakerphoneOn = on
     }

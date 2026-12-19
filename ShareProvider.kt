@@ -12,8 +12,15 @@ import java.io.File
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
 
-    private fun fileFor(uri: Uri): File =
-        File(File(context!!.cacheDir, "share"), File(uri.lastPathSegment ?: "x").name)
+    private fun fileFor(uri: Uri): File {
+        val name = File(uri.lastPathSegment ?: "x").name
+        val segments = uri.pathSegments
+        return if (segments.size >= 2 && segments[0] == "shaders") {
+            File(File(context!!.filesDir, "shaders"), name)
+        } else {
+            File(File(context!!.cacheDir, "share"), name)
+        }
+    }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
         ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.MODE_READ_ONLY)

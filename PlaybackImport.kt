@@ -75,6 +75,21 @@ object PlaybackImport {
         }
     }
 
+    /** Imports a recording made by the Replay Recorder module (a .json file). */
+    fun importRecordingJson(ctx: Context, uri: Uri, displayName: String): Result {
+        return try {
+            val text = ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val o = JSONObject(text)
+            o.put("id", System.currentTimeMillis().toString())
+            val r = Replay.fromJson(o)
+            r.archiveName = displayName
+            ReplayStore.save(ctx, r)
+            Result(r, null)
+        } catch (e: Exception) {
+            Result(null, "That is not a replay recording: " + (e.message ?: "unknown error"))
+        }
+    }
+
     private fun fail(archive: File, msg: String): Result {
         archive.delete()
         return Result(null, msg)
