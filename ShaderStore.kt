@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipFile
@@ -41,7 +43,14 @@ object ShaderStore {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("shaders", Context.MODE_PRIVATE)
 
     fun enabledId(ctx: Context): String? = prefs(ctx).getString("enabled", null)
-    fun setEnabled(ctx: Context, id: String?) { prefs(ctx).edit().putString("enabled", id).apply() }
+    /** Called whenever the list or the chosen pack changes, so an open menu can redraw. */
+    @Volatile
+    var onChanged: (() -> Unit)? = null
+
+    fun setEnabled(ctx: Context, id: String?) {
+        prefs(ctx).edit().putString("enabled", id).apply()
+        onChanged?.invoke()
+    }
     fun markInstalled(ctx: Context, id: String, value: Boolean) { prefs(ctx).edit().putBoolean("installed_$id", value).apply() }
 
     private fun builtinPresent(ctx: Context): Boolean {
@@ -171,6 +180,7 @@ object ShaderStore {
                 }
             }
             val added = list(ctx).firstOrNull { it.id == id }
+            onChanged?.invoke()
             return Result(added, if (added == null) "Could not read the imported pack" else null)
         } catch (e: Exception) {
             file.delete()
@@ -188,6 +198,7 @@ object ShaderStore {
         File(dir(ctx), "$id.png").delete()
         prefs(ctx).edit().remove("installed_$id").apply()
         if (enabledId(ctx) == id) setEnabled(ctx, null)
+        onChanged?.invoke()
         return true
     }
 
@@ -216,6 +227,27 @@ object ShaderStore {
         val id = enabledId(ctx) ?: return null
         if (prefs(ctx).getBoolean("installed_$id", false)) return null
         return prepareFile(ctx, id)
+    }
+
+    /** Prepares the pack file in the background, then opens Minecraft's import for it. Safe to call from a service. */
+    fun handOver(ctx: Context, pkg: String, id: String, done: (String) -> Unit) {
+        val app = ctx.applicationContext
+        Thread {
+            val file = prepareFile(app, id)
+            Handler(Looper.getMainLooper()).post {
+                if (file == null) {
+                    done("Could not prepare the shader file")
+                } else {
+                    try {
+                        app.startActivity(intentFor(pkg, file).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        markInstalled(app, id, true)
+                        done("Now turn it on in Minecraft: Settings > Global Resources > Active")
+                    } catch (e: Exception) {
+                        done("Minecraft did not accept the pack")
+                    }
+                }
+            }
+        }.start()
     }
 
     fun intentFor(pkg: String, file: File): Intent {

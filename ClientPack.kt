@@ -16,7 +16,7 @@ import java.util.zip.ZipOutputStream
  * the logic for zoom, free look and so on has to come from the client side.
  */
 object ClientPack {
-    const val VERSION = 1
+    const val VERSION = 2
     const val FILE_NAME = "SpryClientBE.mcpack"
     private const val PACK_UUID = "b7f1c3a2-5d4e-4c8a-9f21-6a3d0e8b1c77"
     private const val MODULE_UUID = "2e9d4a6b-8c13-47f5-b0a2-d1c5e7f93a48"
@@ -46,7 +46,7 @@ object ClientPack {
     "description": "Assets and feature list for the Spry CLIENT BE launcher",
     "uuid": "$PACK_UUID",
     "version": [1, 0, $VERSION],
-    "min_engine_version": [1, 20, 0]
+    "min_engine_version": [1, 26, 71]
   },
   "modules": [
     {

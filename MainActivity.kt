@@ -34,6 +34,8 @@ class MainActivity : Activity() {
     private lateinit var shadersView: View
     private lateinit var shadersList: LinearLayout
     private lateinit var tiersInfo: TextView
+    private lateinit var versionNote: TextView
+    private lateinit var magicInfo: TextView
     private var detectedGpu: String? = null
     private lateinit var loading: View
     private lateinit var input: EditText
@@ -55,6 +57,7 @@ class MainActivity : Activity() {
     private val REQ_IMPORT_PLAYBACK = 16
     private val REQ_IMPORT_CAMPATH = 17
     private val REQ_IMPORT_SHADER = 18
+    private val SUPPORTED_MC = "1.26.71.1"
     private val REQ_TIERS_FOLDER = 19
 
     private val prefs by lazy { getSharedPreferences("files", MODE_PRIVATE) }
@@ -89,6 +92,11 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = roundBg(0xFF2A2E35.toInt(), dp(10).toFloat())
         }
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) { updateVersionNote() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
         val launchBtn = Button(this).apply {
             text = "Launch"
             setTextColor(Color.WHITE)
@@ -107,6 +115,9 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(360), WRAP_CONTENT).apply { bottomMargin = dp(20) })
             addView(input, LinearLayout.LayoutParams(dp(360), WRAP_CONTENT).apply { bottomMargin = dp(14) })
             addView(launchBtn, LinearLayout.LayoutParams(dp(360), dp(52)))
+            addView(TextView(context).apply {
+                textSize = 13f; gravity = Gravity.CENTER
+            }.also { versionNote = it }, LinearLayout.LayoutParams(dp(360), WRAP_CONTENT).apply { topMargin = dp(10) })
         }
 
         // ---- Files tab ----
@@ -115,7 +126,8 @@ class MainActivity : Activity() {
 
         // ---- About tab ----
         aboutView = TextView(this).apply {
-            text = "Enter the package ID of the game installed on this device and press Launch.\n" +
+            text = "Spry CLIENT BE " + appVersion() + "\nBuilt for Minecraft Bedrock " + SUPPORTED_MC + "\n\n" +
+                    "Enter the package ID of the game installed on this device and press Launch.\n" +
                     "Only apps installed on your phone are checked, never the Play Store."
             setTextColor(Color.LTGRAY); textSize = 16f; gravity = Gravity.CENTER
             setPadding(dp(32), dp(32), dp(32), dp(32)); visibility = View.GONE
@@ -134,7 +146,22 @@ class MainActivity : Activity() {
         }
         content.addView(accountBtn)
 
-        row.addView(side, LinearLayout.LayoutParams(dp(170), MATCH_PARENT))
+        val sideScroll = ScrollView(this).apply {
+            setBackgroundColor(0xFF1C1F24.toInt())
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            scrollBarSize = dp(4)
+            if (Build.VERSION.SDK_INT >= 29) {
+                verticalScrollbarThumbDrawable = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xFFCC1F1F.toInt())
+                    cornerRadius = dp(2).toFloat()
+                    setSize(dp(4), dp(40))
+                }
+            }
+            addView(side)
+        }
+        row.addView(sideScroll, LinearLayout.LayoutParams(dp(170), MATCH_PARENT))
         row.addView(content, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
         root.addView(row, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
@@ -163,6 +190,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::filesView.isInitialized && filesView.visibility == View.VISIBLE) refreshReplays()
+        updateVersionNote()
+        updateMagicInfo()
     }
 
     // ---------- permissions ----------
@@ -864,6 +893,18 @@ class MainActivity : Activity() {
         shadersList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(shadersList)
 
+        col.addView(label("Magic Loader (separate app)", 18f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        magicInfo = TextView(this).apply {
+            setTextColor(Color.LTGRAY); textSize = 13f
+            setPadding(0, dp(6), 0, dp(8))
+        }
+        col.addView(magicInfo)
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(smallBtn("Open Magic Loader") { openMagicLoader() })
+        })
+
         col.addView(label("Vibrant Visuals list (tiers.bin)", 18f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
         tiersInfo = TextView(this).apply {
@@ -926,6 +967,7 @@ class MainActivity : Activity() {
             row.bounceText()
         }
         updateTiersInfo()
+        updateMagicInfo()
     }
 
     private fun onShaderToggled(p: ShaderStore.Pack, on: Boolean) {
@@ -1020,6 +1062,53 @@ class MainActivity : Activity() {
         )
     }
 
+    // ---------- version ----------
+    private fun appVersion(): String = try {
+        "v" + packageManager.getPackageInfo(packageName, 0).versionName
+    } catch (_: Exception) {
+        "v1.1"
+    }
+
+    /** Shows which Minecraft version is installed and whether this client is built for it. */
+    private fun updateVersionNote() {
+        if (!::versionNote.isInitialized) return
+        val pkg = input.text.toString().trim()
+        val v = try { packageManager.getPackageInfo(pkg, 0).versionName } catch (_: Exception) { null }
+        when {
+            pkg.isEmpty() -> versionNote.text = ""
+            v == null -> {
+                versionNote.text = "Minecraft was not found for this package ID"
+                versionNote.setTextColor(Color.GRAY)
+            }
+            v == SUPPORTED_MC -> {
+                versionNote.text = "Minecraft $v detected. Supported."
+                versionNote.setTextColor(0xFF4CD964.toInt())
+            }
+            else -> {
+                versionNote.text = "Minecraft $v detected. This client is built for $SUPPORTED_MC."
+                versionNote.setTextColor(0xFFFFB300.toInt())
+            }
+        }
+    }
+
+    // ---------- Magic Loader (separate app) ----------
+    private val MAGIC_PKG = "com.magicloader.app"
+
+    private fun updateMagicInfo() {
+        if (!::magicInfo.isInitialized) return
+        val v = try { packageManager.getPackageInfo(MAGIC_PKG, 0).versionName } catch (_: Exception) { null }
+        magicInfo.text = if (v == null)
+            "Not installed. Magic Loader runs Minecraft inside its own app and swaps the shaders live. " +
+                    "It can't be built into this client, so install it separately."
+        else
+            "Magic Loader $v is installed. Start the game from inside it to use its shaders (MagicRT and others)."
+    }
+
+    private fun openMagicLoader() {
+        val i = packageManager.getLaunchIntentForPackage(MAGIC_PKG)
+        if (i == null) toast("Magic Loader is not installed") else startActivity(i)
+    }
+
     // ---------- Launch ----------
     private fun launch() {
         val pkg = input.text.toString().trim()
@@ -1056,6 +1145,7 @@ class MainActivity : Activity() {
                     toast("\"$pkg\" is not installed on this device")
                 } else {
                     GameHooks.fire("force_vibrant_visuals_optimized")
+                    prefs.edit().putString("last_pkg", pkg).apply()
                     val rep = Injector.prepare(this)
                     if (rep.libraries.isNotEmpty()) toast(rep.message)
                     startBubble()
