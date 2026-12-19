@@ -35,7 +35,9 @@ class MainActivity : Activity() {
     private lateinit var shadersList: LinearLayout
     private lateinit var tiersInfo: TextView
     private lateinit var versionNote: TextView
-    private lateinit var magicInfo: TextView
+    private lateinit var blurInfo: TextView
+    private lateinit var blurToggle: PillToggle
+    private lateinit var blurStrengthBtn: Button
     private var detectedGpu: String? = null
     private lateinit var loading: View
     private lateinit var input: EditText
@@ -57,6 +59,7 @@ class MainActivity : Activity() {
     private val REQ_IMPORT_PLAYBACK = 16
     private val REQ_IMPORT_CAMPATH = 17
     private val REQ_IMPORT_SHADER = 18
+    private val REQ_BT_FOLDER = 20
     private val SUPPORTED_MC = "1.26.71.1"
     private val REQ_TIERS_FOLDER = 19
 
@@ -191,7 +194,6 @@ class MainActivity : Activity() {
         super.onResume()
         if (::filesView.isInitialized && filesView.visibility == View.VISIBLE) refreshReplays()
         updateVersionNote()
-        updateMagicInfo()
     }
 
     // ---------- permissions ----------
@@ -596,6 +598,16 @@ class MainActivity : Activity() {
                     toast("Blender export failed: ${e.message}")
                 }
             }
+            REQ_BT_FOLDER -> {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+                BedrockToolsConfig.setFolder(this, uri)
+                toast("BedrockTools folder saved")
+                refreshMotionBlur()
+            }
             REQ_IMPORT_SHADER -> {
                 val shown = displayName(uri)
                 toast("Importing $shown ...")
@@ -893,17 +905,64 @@ class MainActivity : Activity() {
         shadersList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(shadersList)
 
-        col.addView(label("Magic Loader (separate app)", 18f),
+        col.addView(label("Arke (shader mod)", 18f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
-        magicInfo = TextView(this).apply {
+        col.addView(TextView(this).apply {
+            text = "Arke runs Java Edition shader packs (Iris / OptiFine) on Bedrock. It is a LeviLamina mod, so it loads " +
+                    "through LeviLauncher and can't be built into this launcher. Its Android build supports Minecraft " +
+                    "1.26.50 to 1.26.79, which includes 1.26.71.1."
+            setTextColor(Color.LTGRAY); textSize = 13f
+            setPadding(0, dp(6), 0, dp(8))
+        })
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(smallBtn("Get Arke") { openArke() })
+        })
+
+        col.addView(label("Motion blur (BedrockTools)", 18f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        blurInfo = TextView(this).apply {
             setTextColor(Color.LTGRAY); textSize = 13f
             setPadding(0, dp(6), 0, dp(8))
         }
-        col.addView(magicInfo)
-        col.addView(LinearLayout(this).apply {
+        col.addView(blurInfo)
+        val blurRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(smallBtn("Open Magic Loader") { openMagicLoader() })
-        })
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = roundBg(0xFF1E2127.toInt(), dp(12).toFloat())
+        }
+        blurToggle = PillToggle(this)
+        blurToggle.onChange = { on ->
+            GameHooks.set("motion_blur", on)
+            Thread {
+                val err = BedrockToolsConfig.setMotionBlur(this, on, null)
+                runOnUiThread {
+                    if (err != null) {
+                        toast(err)
+                        blurToggle.toggleTo(!on, true)
+                    } else {
+                        toast(if (on) "Motion blur is on. It starts the next time the game opens."
+                        else "Motion blur is off. It stops the next time the game opens.")
+                    }
+                }
+            }.start()
+        }
+        blurRow.addView(label("Turn on motion blur", 16f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        blurRow.addView(blurToggle)
+        col.addView(blurRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val blurTools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        blurTools.addView(smallBtn("Pick BedrockTools folder") { pickBedrockToolsFolder() })
+        blurStrengthBtn = smallBtn("Strength: Medium") {
+            blurLevel = (blurLevel + 1) % blurLevels.size
+            blurStrengthBtn.text = "Strength: " + blurLevels[blurLevel].first
+            Thread {
+                val err = BedrockToolsConfig.setMotionBlur(this, null, blurLevels[blurLevel].second)
+                if (err != null) toastUi(err)
+            }.start()
+        }
+        blurTools.addView(blurStrengthBtn)
+        col.addView(blurTools, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
 
         col.addView(label("Vibrant Visuals list (tiers.bin)", 18f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
@@ -967,7 +1026,7 @@ class MainActivity : Activity() {
             row.bounceText()
         }
         updateTiersInfo()
-        updateMagicInfo()
+        refreshMotionBlur()
     }
 
     private fun onShaderToggled(p: ShaderStore.Pack, on: Boolean) {
@@ -1091,22 +1150,39 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Magic Loader (separate app) ----------
-    private val MAGIC_PKG = "com.magicloader.app"
+    // ---------- Arke + motion blur ----------
+    private val blurLevels = listOf("Low" to 0.5, "Medium" to 0.9, "High" to 1.6)
+    private var blurLevel = 1
 
-    private fun updateMagicInfo() {
-        if (!::magicInfo.isInitialized) return
-        val v = try { packageManager.getPackageInfo(MAGIC_PKG, 0).versionName } catch (_: Exception) { null }
-        magicInfo.text = if (v == null)
-            "Not installed. Magic Loader runs Minecraft inside its own app and swaps the shaders live. " +
-                    "It can't be built into this client, so install it separately."
-        else
-            "Magic Loader $v is installed. Start the game from inside it to use its shaders (MagicRT and others)."
+    private fun openArke() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/LiteLDev/Arke/releases")))
+        } catch (e: Exception) {
+            toast("No browser found to open the Arke page")
+        }
     }
 
-    private fun openMagicLoader() {
-        val i = packageManager.getLaunchIntentForPackage(MAGIC_PKG)
-        if (i == null) toast("Magic Loader is not installed") else startActivity(i)
+    private fun pickBedrockToolsFolder() {
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            ), REQ_BT_FOLDER
+        )
+    }
+
+    private fun refreshMotionBlur() {
+        if (!::blurToggle.isInitialized) return
+        val haveFolder = BedrockToolsConfig.folder(this) != null
+        blurInfo.text = if (haveFolder)
+            "Uses BedrockTools' Motion Blur. Install BedrockTools through LeviLauncher; the change applies the next time the game starts."
+        else
+            "Motion blur comes from the BedrockTools mod (installed through LeviLauncher). Pick its folder, games/BedrockTools, so the launcher can switch it."
+        Thread {
+            val on = BedrockToolsConfig.readMotionBlur(this)
+            runOnUiThread { if (on != null) blurToggle.toggleTo(on, false) }
+        }.start()
     }
 
     // ---------- Launch ----------
