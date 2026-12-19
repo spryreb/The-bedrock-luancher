@@ -17,4 +17,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // keep the shader pack and tiers.bin stored as-is inside the APK
+    androidResources { noCompress.addAll(listOf("mcpack", "bin")) }
 }

@@ -71,7 +71,6 @@ class BubbleService : Service() {
                 )
                 Notification.Builder(this, "spry")
             } else {
-                @Suppress("DEPRECATION")
                 Notification.Builder(this)
             }
             val n = b.setContentTitle("Spry CLIENT BE")
@@ -562,7 +561,7 @@ class BubbleService : Service() {
         b.active = GameHooks.get("voice_chat")
         b.bounceOnPress()
         b.setOnClickListener {
-            if (voicePanel != null) { removeOverlay(voicePanel); voicePanel = null } else showVoicePanel()
+            if (voicePanel != null) closeVoicePanel() else showVoicePanel()
         }
         voiceBtn = b
         addOverlay(b, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(16)))
@@ -612,8 +611,17 @@ class BubbleService : Service() {
         }
     }
 
+    private fun closeVoicePanel() {
+        val m = voicePanel ?: return
+        voicePanel = null
+        m.animate().alpha(0f).setDuration(200).setInterpolator(IosEase)
+            .withEndAction { removeOverlay(m) }.start()
+    }
+
     private fun showVoicePanel() {
+        val wasOpen = voicePanel != null
         removeOverlay(voicePanel)
+        voicePanel = null
         val p = panel()
         val gap = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = dp(6) }
@@ -624,7 +632,7 @@ class BubbleService : Service() {
             VoiceNet.muted = it
             (voiceBtn as? PixelMicView)?.active = VoiceNet.running && !it
         }, gap)
-        p.addView(moduleCard("Use earpiece / headset", "voice_earpiece") { VoiceNet.setSpeaker(!it) }, gap)
+        p.addView(moduleCard("Use earpiece / headset", "voice_earpiece") { VoiceNet.switchSpeaker(!it) }, gap)
 
         p.addView(TextView(this).apply {
             text = "Players you can hear (within " + VoiceNet.RADIUS.toInt() + " blocks):"
@@ -679,9 +687,23 @@ class BubbleService : Service() {
             }, gap)
         }
 
-        voicePanel = p
-        addOverlay(p, params(Gravity.BOTTOM or Gravity.START, dp(16), dp(80)))
-        p.popIn()
+        val dm = resources.displayMetrics
+        p.isClickable = true // taps on the card must not close it
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(0x44000000)
+            setOnClickListener { closeVoicePanel() } // tap outside to close
+        }
+        root.addView(
+            ScrollView(this).apply { addView(p) },
+            FrameLayout.LayoutParams((dm.widthPixels * 0.55f).toInt(), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+        voicePanel = root
+        addOverlay(root, fullParams())
+        if (!wasOpen) {
+            root.alpha = 0f
+            root.animate().alpha(1f).setDuration(240).setInterpolator(IosEase).start()
+            p.popIn()
+        }
         p.bounceText()
     }
 }

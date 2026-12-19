@@ -31,6 +31,10 @@ class MainActivity : Activity() {
     private lateinit var homeView: View
     private lateinit var aboutView: View
     private lateinit var filesView: View
+    private lateinit var shadersView: View
+    private lateinit var shadersList: LinearLayout
+    private lateinit var tiersInfo: TextView
+    private var detectedGpu: String? = null
     private lateinit var loading: View
     private lateinit var input: EditText
     private lateinit var accountBtn: View
@@ -50,6 +54,8 @@ class MainActivity : Activity() {
     private val REQ_EXPORT_BLENDER = 15
     private val REQ_IMPORT_PLAYBACK = 16
     private val REQ_IMPORT_CAMPATH = 17
+    private val REQ_IMPORT_SHADER = 18
+    private val REQ_TIERS_FOLDER = 19
 
     private val prefs by lazy { getSharedPreferences("files", MODE_PRIVATE) }
 
@@ -69,6 +75,7 @@ class MainActivity : Activity() {
         side.addView(ImageView(this).apply { setImageResource(R.drawable.ic_logo) },
             LinearLayout.LayoutParams(dp(64), dp(64)))
         side.addView(tab("Files") { show(filesView); refreshWorlds(); refreshReplays() })
+        side.addView(tab("Shaders") { show(shadersView); refreshShaders() })
         side.addView(tab("Home") { show(homeView) })
         side.addView(tab("About") { show(aboutView) })
 
@@ -104,6 +111,7 @@ class MainActivity : Activity() {
 
         // ---- Files tab ----
         filesView = buildFilesView()
+        shadersView = buildShadersView()
 
         // ---- About tab ----
         aboutView = TextView(this).apply {
@@ -116,6 +124,7 @@ class MainActivity : Activity() {
         val content = FrameLayout(this)
         content.addView(homeView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         content.addView(filesView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        content.addView(shadersView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         content.addView(aboutView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         // Add Minecraft account button (top right, Home tab only)
@@ -199,7 +208,7 @@ class MainActivity : Activity() {
     }
 
     private fun show(v: View) {
-        listOf(filesView, homeView, aboutView).forEach {
+        listOf(filesView, shadersView, homeView, aboutView).forEach {
             it.visibility = if (it === v) View.VISIBLE else View.GONE
         }
         accountBtn.visibility = if (v === homeView) View.VISIBLE else View.GONE
@@ -259,7 +268,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         replayHeader.addView(label("Replays", 20f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        replayHeader.addView(smallBtn("Import .playback") { pickFile(REQ_IMPORT_PLAYBACK) })
+        replayHeader.addView(smallBtn("Import replay") { pickFile(REQ_IMPORT_PLAYBACK) })
         col.addView(replayHeader, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
         replaySearch = EditText(this).apply {
             hint = "Search replays"
@@ -558,11 +567,41 @@ class MainActivity : Activity() {
                     toast("Blender export failed: ${e.message}")
                 }
             }
+            REQ_IMPORT_SHADER -> {
+                val shown = displayName(uri)
+                toast("Importing $shown ...")
+                Thread {
+                    val res = ShaderStore.importPack(this, uri, shown)
+                    runOnUiThread {
+                        val added = res.pack
+                        if (added != null) toast("Imported \"" + added.name + "\"") else toast(res.error ?: "Import failed")
+                        refreshShaders()
+                    }
+                }.start()
+            }
+            REQ_TIERS_FOLDER -> {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+                getSharedPreferences("shaders", MODE_PRIVATE).edit().putString("tiers_folder", uri.toString()).apply()
+                Thread {
+                    val err = TiersFile.installTo(this, uri)
+                    runOnUiThread {
+                        toast(err ?: "tiers.bin written to that folder")
+                        updateTiersInfo()
+                    }
+                }.start()
+            }
             REQ_IMPORT_PLAYBACK -> {
                 val shown = displayName(uri)
                 toast("Importing $shown ...")
                 Thread {
-                    val res = PlaybackImport.importArchive(this, uri, shown)
+                    val res = if (shown.endsWith(".json", ignoreCase = true))
+                        PlaybackImport.importRecordingJson(this, uri, shown)
+                    else
+                        PlaybackImport.importArchive(this, uri, shown)
                     runOnUiThread {
                         val imported = res.replay
                         if (imported != null) {
@@ -808,6 +847,179 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- Shaders tab ----------
+    private fun buildShadersView(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(label("Shaders", 20f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        header.addView(smallBtn("Import shader") { pickFile(REQ_IMPORT_SHADER) })
+        col.addView(header)
+
+        shadersList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(shadersList)
+
+        col.addView(label("Vibrant Visuals list (tiers.bin)", 18f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        tiersInfo = TextView(this).apply {
+            setTextColor(Color.LTGRAY); textSize = 13f
+            setPadding(0, dp(6), 0, dp(8))
+        }
+        col.addView(tiersInfo)
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tools.addView(smallBtn("Detect GPU") { detectGpuNow() })
+        tools.addView(smallBtn("Add my GPU") { addMyGpu() })
+        tools.addView(smallBtn("Install tiers.bin") { pickTiersFolder() })
+        col.addView(tools)
+        col.addView(TextView(this).apply {
+            text = "Pick the folder your game reads tiers.bin from. The launcher writes the file there now and again on every launch."
+            setTextColor(Color.GRAY); textSize = 12f
+            setPadding(0, dp(10), 0, 0)
+        })
+        return ScrollView(this).apply { addView(col); visibility = View.GONE }
+    }
+
+    private fun refreshShaders() {
+        shadersList.removeAllViews()
+        val enabled = ShaderStore.enabledId(this)
+        for (p in ShaderStore.list(this)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = roundBg(0xFF1E2127.toInt(), dp(12).toFloat())
+            }
+            val icon = p.icon
+            if (icon != null) {
+                row.addView(
+                    ImageView(this).apply { setImageBitmap(icon); scaleType = ImageView.ScaleType.CENTER_CROP },
+                    LinearLayout.LayoutParams(dp(56), dp(56)).apply { rightMargin = dp(12) }
+                )
+            }
+            val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(label(p.name + (if (p.builtIn) "  (default)" else ""), 16f))
+            texts.addView(TextView(this).apply {
+                text = "v" + p.version + "  \u2022  " + String.format("%.0f MB", p.sizeBytes / 1048576.0) +
+                        (if (p.pbr) "  \u2022  needs Vibrant Visuals" else "")
+                setTextColor(Color.GRAY); textSize = 12f
+            })
+            if (p.missing) {
+                texts.addView(TextView(this).apply {
+                    text = "File not in this build yet"
+                    setTextColor(0xFFFFB300.toInt()); textSize = 12f
+                })
+            }
+            row.addView(texts, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+            val toggle = PillToggle(this)
+            toggle.toggleTo(enabled == p.id, false)
+            toggle.onChange = { on -> onShaderToggled(p, on) }
+            row.addView(toggle)
+            if (!p.builtIn) row.addView(smallBtn("Delete") { confirmDeleteShader(p) })
+
+            shadersList.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            row.bounceText()
+        }
+        updateTiersInfo()
+    }
+
+    private fun onShaderToggled(p: ShaderStore.Pack, on: Boolean) {
+        if (!on) {
+            ShaderStore.setEnabled(this, null)
+            ShaderStore.markInstalled(this, p.id, false)
+            toast("Off in the launcher. To stop it in the game, turn it off in Settings > Global Resources.")
+            refreshShaders()
+            return
+        }
+        if (p.missing) {
+            toast("The default shader file is not in this build yet. Upload the Mirai parts to GitHub.")
+            refreshShaders()
+            return
+        }
+        ShaderStore.setEnabled(this, p.id)
+        val pkg = input.text.toString().trim().ifEmpty { "com.mojang.minecraftpe" }
+        toast("Handing " + p.name + " to Minecraft...")
+        Thread {
+            val file = ShaderStore.prepareFile(this, p.id)
+            runOnUiThread {
+                if (file == null) {
+                    toast("Could not prepare the shader file")
+                } else {
+                    try {
+                        startActivity(ShaderStore.intentFor(pkg, file))
+                        ShaderStore.markInstalled(this, p.id, true)
+                        toast("Now turn it on in Minecraft: Settings > Global Resources > Active")
+                    } catch (e: Exception) {
+                        toast("Minecraft did not accept the pack")
+                    }
+                }
+                refreshShaders()
+            }
+        }.start()
+    }
+
+    private fun confirmDeleteShader(p: ShaderStore.Pack) {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Delete shader?")
+            .setMessage(p.name)
+            .setPositiveButton("Delete") { _, _ ->
+                ShaderStore.delete(this, p.id)
+                refreshShaders()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateTiersInfo() {
+        val total = TiersFile.entries(this).size
+        val gpu = detectedGpu
+        val status = when {
+            gpu == null -> "Your GPU: not checked yet (tap Detect GPU)"
+            TiersFile.contains(this, gpu) -> "Your GPU: " + gpu + " is on the list"
+            else -> "Your GPU: " + gpu + " is NOT on the list. Tap Add my GPU."
+        }
+        val folder = getSharedPreferences("shaders", MODE_PRIVATE).getString("tiers_folder", null)
+        tiersInfo.text = "tiers.bin lists " + total + " GPUs, all set to the top tier.\n" + status + "\n" +
+                (if (folder != null) "Install folder chosen. It updates on every launch." else "No install folder chosen yet.")
+    }
+
+    private fun detectGpuNow() {
+        Thread {
+            val g = TiersFile.detectGpu()
+            runOnUiThread {
+                detectedGpu = g
+                if (g == null) toast("Could not read the GPU name")
+                updateTiersInfo()
+            }
+        }.start()
+    }
+
+    private fun addMyGpu() {
+        val g = detectedGpu
+        if (g == null) {
+            toast("Tap Detect GPU first")
+            return
+        }
+        TiersFile.addExtra(this, g)
+        updateTiersInfo()
+        toast("Added. Tap Install tiers.bin to write the new list.")
+    }
+
+    private fun pickTiersFolder() {
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            ), REQ_TIERS_FOLDER
+        )
+    }
+
     // ---------- Launch ----------
     private fun launch() {
         val pkg = input.text.toString().trim()
@@ -830,6 +1042,8 @@ class MainActivity : Activity() {
         loading.visibility = View.VISIBLE
         Thread {
             Thread.sleep(1500)
+            try { TiersFile.installSaved(this) } catch (_: Exception) {}
+            val shaderFile = try { ShaderStore.pendingFile(this) } catch (_: Exception) { null }
             val launchIntent = try {
                 packageManager.getPackageInfo(pkg, 0)
                 packageManager.getLaunchIntentForPackage(pkg)
@@ -849,6 +1063,14 @@ class MainActivity : Activity() {
                         // Minecraft opens and imports the client pack itself
                         prefs.edit().putInt("pack_version", ClientPack.VERSION).apply()
                         toast("Importing the Spry CLIENT BE pack. Turn it on in Settings > Global Resources.")
+                    } else if (shaderFile != null) {
+                        try {
+                            startActivity(ShaderStore.intentFor(pkg, shaderFile))
+                            ShaderStore.enabledId(this)?.let { ShaderStore.markInstalled(this, it, true) }
+                            toast("Importing your shader. Turn it on in Settings > Global Resources.")
+                        } catch (e: Exception) {
+                            startActivity(launchIntent)
+                        }
                     } else {
                         startActivity(launchIntent)
                     }
